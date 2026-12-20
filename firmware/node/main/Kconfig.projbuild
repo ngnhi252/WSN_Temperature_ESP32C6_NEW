@@ -1,0 +1,14 @@
+menu "WSN node"
+    config WSN_NODE_ID
+        int "ID nut (xem wsn_topology.h)"
+        default 3
+    config WSN_PARENT_ADDR
+        hex "Dia chi short cua nut cha (bo qua neu cha la GW)"
+        default 0x0000
+    config WSN_DHT_GPIO
+        int "Chan DATA cua DHT11"
+        default 4
+    config WSN_PERIOD_S
+        int "Chu ky gui (giay)"
+        default 5
+endmenu
