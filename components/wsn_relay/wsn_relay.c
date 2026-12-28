@@ -90,7 +90,9 @@ static void relay_ack(const wsn_ack_t *ack)
     }
     if (!wsn_zb_post(dst, WSN_CMD_ACK, ack, sizeof(*ack))) {
         ESP_LOGE(TAG, "ACK_DROP %s | seq=%u, hang doi gui day", wsn_topo_name(ack->node_id), ack->seq);
+        return;
     }
+    ESP_LOGI(TAG, "ACK_FWD 0x%04hx | node=%s, seq=%u", dst, wsn_topo_name(ack->node_id), ack->seq);
 }
 
 void wsn_relay_on_rx(const wsn_zb_rx_t *rx)

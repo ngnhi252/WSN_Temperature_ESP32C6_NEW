@@ -42,6 +42,7 @@ static void on_rx(const wsn_zb_rx_t *rx)
     if (rx->cmd == WSN_CMD_ACK && rx->ack.node_id == s_me->id) {
         ack_evt_t e = { .seq = rx->ack.seq, .t_us = esp_timer_get_time() };
         xQueueSend(s_ack_queue, &e, 0);
+        ESP_LOGI(TAG, "ACK %s | seq=%u", s_me->name, e.seq);   /* moc thoi gian de so voi SEND khi RTT = -1 */
         return;
     }
     if (s_is_relay) {
