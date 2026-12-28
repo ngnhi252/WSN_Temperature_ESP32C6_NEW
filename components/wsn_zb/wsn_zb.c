@@ -7,6 +7,7 @@
 #include "esp_err.h"
 #include "nvs_flash.h"
 #include "esp_zigbee_core.h"
+#include "aps/esp_zigbee_aps.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "WSN_ZB";
@@ -31,6 +32,8 @@ typedef struct {
 static wsn_zb_config_t s_cfg;
 static volatile bool s_joined = false;
 static QueueHandle_t s_tx_queue;
+static uint16_t s_ind_src = 0xFFFF;     // nguon va LQI cua frame APS gan nhat (chi dung trong task stack)
+static uint8_t  s_ind_lqi;
 
 /* Mang hop le: Router/ED khong the co dia chi 0x0000 (Coordinator) hay 0xFFFF/0xFFFE; Coordinator phai la 0x0000.
  * Goi trong ngu canh stack (signal handler) hoac trong esp_zb_lock. */
@@ -120,6 +123,16 @@ static void tx_task(void *pvParameters)
 }
 
 /* ---------------- Nhan goi ---------------- */
+/* APS indication den truoc callback ZCL cua cung frame: chi ghi lai LQI, tra ve false de stack xu ly tiep */
+static bool aps_indication_cb(esp_zb_apsde_data_ind_t ind)
+{
+    if (ind.cluster_id == WSN_CUSTOM_CLUSTER_ID) {
+        s_ind_src = ind.src_short_addr;
+        s_ind_lqi = (ind.lqi < 0) ? 0 : (ind.lqi > 255) ? 255 : (uint8_t)ind.lqi;
+    }
+    return false;
+}
+
 static esp_err_t handle_custom_cmd(const esp_zb_zcl_custom_cluster_command_message_t *msg)
 {
     if (msg == NULL || msg->info.status != ESP_ZB_ZCL_STATUS_SUCCESS) {
@@ -136,7 +149,10 @@ static esp_err_t handle_custom_cmd(const esp_zb_zcl_custom_cluster_command_messa
         return ESP_ERR_INVALID_SIZE;
     }
     if (s_cfg.on_rx != NULL) {
-        wsn_zb_rx_t rx = { .cmd = cmd, .src_short = msg->info.src_address.u.short_addr };
+        uint16_t src = msg->info.src_address.u.short_addr;
+        wsn_zb_rx_t rx = { .cmd = cmd, .src_short = src, .rssi = msg->info.header.rssi,
+                           .lqi = (s_ind_src == src) ? s_ind_lqi : 0 };
+        s_ind_src = 0xFFFF;
         memcpy(&rx.pkt, msg->data.value, need);
         s_cfg.on_rx(&rx);
     }
@@ -291,6 +307,7 @@ static void zb_task(void *pvParameters)
 
     esp_zb_device_register(ep_list);
     esp_zb_core_action_handler_register(zb_action_handler);
+    esp_zb_aps_data_indication_handler_register(aps_indication_cb);
     esp_zb_set_primary_network_channel_set(1 << WSN_ZIGBEE_CHANNEL);
 
     ESP_ERROR_CHECK(esp_zb_start(false));

@@ -39,7 +39,7 @@ static bool is_duplicate(int topo_index, uint16_t seq)
     return false;
 }
 
-static void relay_data(const wsn_pkt_t *pkt, uint16_t src_short)
+static void relay_data(const wsn_pkt_t *pkt, uint16_t src_short, int8_t rssi, uint8_t lqi)
 {
     int idx = wsn_topo_index(pkt->node_id);
     if (idx < 0 || idx >= WSN_TOPO_MAX_NODES || !wsn_topo_is_descendant(s_self_id, pkt->node_id)) {
@@ -57,8 +57,8 @@ static void relay_data(const wsn_pkt_t *pkt, uint16_t src_short)
     }
 
     s_rx++;
-    ESP_LOGI(TAG, "RX %s | seq=%u, src_short=0x%04hx, temp_x100=%d, flags=0x%02X",
-             wsn_topo_name(pkt->node_id), pkt->seq, src_short, pkt->temp_c_x100, pkt->flags);
+    ESP_LOGI(TAG, "RX %s | seq=%u, src_short=0x%04hx, rssi=%d, lqi=%u, temp_x100=%d, flags=0x%02X",
+             wsn_topo_name(pkt->node_id), pkt->seq, src_short, rssi, lqi, pkt->temp_c_x100, pkt->flags);
 
     if (is_duplicate(idx, pkt->seq)) {
         s_dup++;
@@ -99,7 +99,7 @@ void wsn_relay_on_rx(const wsn_zb_rx_t *rx)
         return;
     }
     if (rx->cmd == WSN_CMD_DATA) {
-        relay_data(&rx->pkt, rx->src_short);
+        relay_data(&rx->pkt, rx->src_short, rx->rssi, rx->lqi);
     } else if (rx->cmd == WSN_CMD_ACK) {
         relay_ack(&rx->ack);
     }

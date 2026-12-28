@@ -14,6 +14,8 @@ extern "C" {
 typedef struct {
     uint8_t  cmd;          // WSN_CMD_DATA hoac WSN_CMD_ACK
     uint16_t src_short;    // dia chi chang truoc (nut vua gui frame nay toi minh)
+    int8_t   rssi;         // RSSI (dBm) cua frame o chang vua nhan
+    uint8_t  lqi;          // LQI cua frame o chang vua nhan (0 neu khong lay duoc)
     union {
         wsn_pkt_t pkt;     // khi cmd = WSN_CMD_DATA
         wsn_ack_t ack;     // khi cmd = WSN_CMD_ACK

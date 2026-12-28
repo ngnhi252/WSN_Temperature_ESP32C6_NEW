@@ -113,10 +113,10 @@ static void on_rx(const wsn_zb_rx_t *rx)
     xSemaphoreTake(s_out_mutex, portMAX_DELAY);
     printf("{\"type\":\"telemetry\",\"node_id\":%u,\"name\":\"%s\",\"seq\":%u,\"ts\":%lu,\"temp\":%s,"
            "\"sensor_ok\":%s,\"sensor_error_code\":%u,\"sensor_error\":%s,\"vbat\":%u,\"flags\":%u,"
-           "\"src_addr\":\"0x%04X\",\"relay_cnt\":%u,\"hop\":%u,\"dup\":%d}\n",
+           "\"src_addr\":\"0x%04X\",\"relay_cnt\":%u,\"hop\":%u,\"rssi\":%d,\"lqi\":%u,\"dup\":%d}\n",
            pkt->node_id, n->name, pkt->seq, (unsigned long)pkt->ts, temp,
            err ? "false" : "true", code, err_name, pkt->vbat_mv, pkt->flags,
-           src_short, relay_cnt, relay_cnt + 1, is_dup ? 1 : 0);
+           src_short, relay_cnt, relay_cnt + 1, rx->rssi, rx->lqi, is_dup ? 1 : 0);
     fflush(stdout);
     xSemaphoreGive(s_out_mutex);
 }
