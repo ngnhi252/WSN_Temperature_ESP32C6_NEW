@@ -64,14 +64,25 @@ static void emit_node_status(const wsn_node_info_t *n, bool online, const char *
     xSemaphoreGive(s_out_mutex);
 }
 
-/* Duoc wsn_zb goi moi khi co mot goi wsn_pkt_t den */
-static void on_rx(const wsn_pkt_t *pkt, uint16_t src_short)
+/* Duoc wsn_zb goi moi khi co mot ban tin WSN den (ngu canh stack Zigbee). GW chi nhan DATA. */
+static void on_rx(const wsn_zb_rx_t *rx)
 {
+    if (rx->cmd != WSN_CMD_DATA) {
+        return;
+    }
+    const wsn_pkt_t *pkt = &rx->pkt;
+    uint16_t src_short = rx->src_short;
     int i = wsn_topo_index(pkt->node_id);
     const wsn_node_info_t *n = wsn_topo_get(pkt->node_id);
     if (i < 0 || n->role == WSN_ROLE_COORDINATOR) {
         ESP_LOGW(TAG, "Bo qua packet co node_id khong hop le: %u", pkt->node_id);
         return;
+    }
+
+    /* APP_ACK cho moi goi DATA, ke ca goi trung (ACK truoc co the da mat), gui ve chang vua chuyen goi toi GW */
+    wsn_ack_t ack = { .node_id = pkt->node_id, .seq = pkt->seq };
+    if (!wsn_zb_post(src_short, WSN_CMD_ACK, &ack, sizeof(ack))) {
+        ESP_LOGW(TAG, "ACK_DROP | %s seq=%u, hang doi gui day", n->name, pkt->seq);
     }
 
     bool is_dup = (s_last_seq[i] == (int32_t)pkt->seq);

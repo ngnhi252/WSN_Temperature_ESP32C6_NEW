@@ -1,23 +1,14 @@
 #include "wsn_relay.h"
 #include <inttypes.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/queue.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "wsn_topology.h"
-#include "wsn_zb.h"
 
 static const char *TAG = "WSN_RELAY";
 
-#define RELAY_QUEUE_LEN   8        // Day thi bo goi moi va ghi log
 #define DEDUP_DEPTH       16       // So seq nho cho moi nut nguon
 #define DEDUP_WINDOW_MS   60000    // Chi coi la trung neu cung seq da thay trong 60 s gan day (cho phep nut reset seq ve 0)
-
-typedef struct {
-    wsn_pkt_t pkt;
-    uint16_t  src_short;
-} relay_item_t;
+#define SHORT_UNKNOWN     0xFFFF
 
 typedef struct {
     uint16_t seq[DEDUP_DEPTH];
@@ -25,10 +16,11 @@ typedef struct {
     uint8_t  head;
 } dedup_t;
 
-static QueueHandle_t s_queue;
+static bool     s_started;
 static uint8_t  s_self_id;
 static uint16_t s_parent_short;
-static dedup_t  s_dedup[WSN_TOPO_MAX_NODES];     // theo chi so trong bang topology
+static dedup_t  s_dedup[WSN_TOPO_MAX_NODES];         // theo chi so trong bang topology
+static uint16_t s_child_short[WSN_TOPO_MAX_NODES];   // dia chi short cua nut con, hoc tu goi DATA di len
 static uint32_t s_rx, s_fwd, s_dup, s_rej, s_drop;
 
 /* Chi goi trong callback cua stack (mot task duy nhat) nen khong can mutex. */
@@ -47,18 +39,21 @@ static bool is_duplicate(int topo_index, uint16_t seq)
     return false;
 }
 
-void wsn_relay_on_rx(const wsn_pkt_t *pkt, uint16_t src_short)
+static void relay_data(const wsn_pkt_t *pkt, uint16_t src_short)
 {
-    if (s_queue == NULL) {
-        return;
-    }
-
     int idx = wsn_topo_index(pkt->node_id);
     if (idx < 0 || idx >= WSN_TOPO_MAX_NODES || !wsn_topo_is_descendant(s_self_id, pkt->node_id)) {
         s_rej++;
         ESP_LOGW(TAG, "REJECT | node_id=%u khong thuoc cay con cua %s (src_short=0x%04hx)",
                  pkt->node_id, wsn_topo_name(s_self_id), src_short);
         return;
+    }
+
+    /* Frame nay do nut con dan toi nguon gui len: ghi nho dia chi de chuyen APP_ACK xuong */
+    int ci = wsn_topo_index(wsn_topo_next_hop_down(s_self_id, pkt->node_id));
+    if (ci >= 0 && s_child_short[ci] != src_short) {
+        s_child_short[ci] = src_short;
+        ESP_LOGI(TAG, "ROUTE | %s = 0x%04hx", wsn_topo_at(ci)->name, src_short);
     }
 
     s_rx++;
@@ -71,36 +66,42 @@ void wsn_relay_on_rx(const wsn_pkt_t *pkt, uint16_t src_short)
         return;
     }
 
-    relay_item_t item = { .pkt = *pkt, .src_short = src_short };
-    if (xQueueSend(s_queue, &item, 0) != pdTRUE) {
+    wsn_pkt_t out = *pkt;
+    wsn_pkt_inc_relay(&out);                       // bo dem relay trong flags (bit 6-7)
+    if (!wsn_zb_post(s_parent_short, WSN_CMD_DATA, &out, sizeof(out))) {
         s_drop++;
-        ESP_LOGE(TAG, "DROP %s | seq=%u, hang doi chuyen tiep day", wsn_topo_name(pkt->node_id), pkt->seq);
+        ESP_LOGE(TAG, "DROP %s | seq=%u, hang doi gui day", wsn_topo_name(out.node_id), out.seq);
+        return;
+    }
+    s_fwd++;
+    ESP_LOGI(TAG, "FORWARD 0x%04hx | node=%s, seq=%u, relay_cnt=%u (rx=%" PRIu32 " fwd=%" PRIu32
+             " dup=%" PRIu32 " rej=%" PRIu32 " drop=%" PRIu32 ")",
+             s_parent_short, wsn_topo_name(out.node_id), out.seq,
+             (unsigned)WSN_GET_RELAY_CNT(out.flags), s_rx, s_fwd, s_dup, s_rej, s_drop);
+}
+
+static void relay_ack(const wsn_ack_t *ack)
+{
+    int ci = wsn_topo_index(wsn_topo_next_hop_down(s_self_id, ack->node_id));
+    uint16_t dst = (ci >= 0) ? s_child_short[ci] : SHORT_UNKNOWN;
+    if (dst == SHORT_UNKNOWN) {
+        ESP_LOGW(TAG, "ACK_DROP %s | seq=%u, khong biet duong xuong", wsn_topo_name(ack->node_id), ack->seq);
+        return;
+    }
+    if (!wsn_zb_post(dst, WSN_CMD_ACK, ack, sizeof(*ack))) {
+        ESP_LOGE(TAG, "ACK_DROP %s | seq=%u, hang doi gui day", wsn_topo_name(ack->node_id), ack->seq);
     }
 }
 
-static void forward_task(void *pvParameters)
+void wsn_relay_on_rx(const wsn_zb_rx_t *rx)
 {
-    (void)pvParameters;
-    relay_item_t item;
-    while (1) {
-        if (xQueueReceive(s_queue, &item, portMAX_DELAY) != pdTRUE) {
-            continue;
-        }
-        if (!wsn_zb_is_joined()) {
-            s_drop++;
-            ESP_LOGW(TAG, "DROP %s | seq=%u, %s chua o trong mang",
-                     wsn_topo_name(item.pkt.node_id), item.pkt.seq, wsn_topo_name(s_self_id));
-            continue;
-        }
-
-        wsn_pkt_t out = item.pkt;
-        wsn_pkt_inc_relay(&out);                       // bo dem relay trong flags (bit 6-7)
-        uint8_t tsn = wsn_zb_send(s_parent_short, &out);
-        s_fwd++;
-        ESP_LOGI(TAG, "FORWARD 0x%04hx | node=%s, seq=%u, relay_cnt=%u, tsn=%u (rx=%" PRIu32 " fwd=%" PRIu32
-                 " dup=%" PRIu32 " rej=%" PRIu32 " drop=%" PRIu32 ")",
-                 s_parent_short, wsn_topo_name(out.node_id), out.seq,
-                 (unsigned)WSN_GET_RELAY_CNT(out.flags), tsn, s_rx, s_fwd, s_dup, s_rej, s_drop);
+    if (!s_started) {
+        return;
+    }
+    if (rx->cmd == WSN_CMD_DATA) {
+        relay_data(&rx->pkt, rx->src_short);
+    } else if (rx->cmd == WSN_CMD_ACK) {
+        relay_ack(&rx->ack);
     }
 }
 
@@ -108,10 +109,8 @@ void wsn_relay_start(uint8_t self_id, uint16_t parent_short)
 {
     s_self_id = self_id;
     s_parent_short = parent_short;
-    s_queue = xQueueCreate(RELAY_QUEUE_LEN, sizeof(relay_item_t));
-    if (s_queue == NULL) {
-        ESP_LOGE(TAG, "Khong tao duoc hang doi relay");
-        abort();
+    for (int i = 0; i < WSN_TOPO_MAX_NODES; i++) {
+        s_child_short[i] = SHORT_UNKNOWN;
     }
-    xTaskCreate(forward_task, "wsn_relay", 4096, NULL, 4, NULL);
+    s_started = true;
 }

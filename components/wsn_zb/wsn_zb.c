@@ -2,6 +2,7 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "esp_log.h"
 #include "esp_err.h"
 #include "nvs_flash.h"
@@ -12,6 +13,7 @@ static const char *TAG = "WSN_ZB";
 
 #define PERMIT_JOIN_PERIOD_S    180
 #define PERMIT_JOIN_REOPEN_MS   150000
+#define TX_QUEUE_LEN            16      // Day thi wsn_zb_post() tra ve false
 
 #if CONFIG_ZB_ZED
 #define WSN_BUILD_IS_END_DEVICE 1
@@ -19,8 +21,16 @@ static const char *TAG = "WSN_ZB";
 #define WSN_BUILD_IS_END_DEVICE 0
 #endif
 
+typedef struct {
+    uint16_t dst_short;
+    uint8_t  cmd;
+    uint8_t  len;
+    uint8_t  data[sizeof(wsn_pkt_t)];
+} tx_item_t;
+
 static wsn_zb_config_t s_cfg;
 static volatile bool s_joined = false;
+static QueueHandle_t s_tx_queue;
 
 /* Mang hop le: Router/ED khong the co dia chi 0x0000 (Coordinator) hay 0xFFFF/0xFFFE; Coordinator phai la 0x0000.
  * Goi trong ngu canh stack (signal handler) hoac trong esp_zb_lock. */
@@ -56,7 +66,7 @@ uint16_t wsn_zb_short_addr(void)
     return sa;
 }
 
-uint8_t wsn_zb_send(uint16_t dst_short, const wsn_pkt_t *pkt)
+uint8_t wsn_zb_send(uint16_t dst_short, uint8_t cmd, const void *data, uint8_t len)
 {
     esp_zb_zcl_custom_cluster_cmd_req_t req = {
         .zcl_basic_cmd = {
@@ -68,11 +78,11 @@ uint8_t wsn_zb_send(uint16_t dst_short, const wsn_pkt_t *pkt)
         .profile_id = ESP_ZB_AF_HA_PROFILE_ID,
         .cluster_id = WSN_CUSTOM_CLUSTER_ID,
         .direction = ESP_ZB_ZCL_CMD_DIRECTION_TO_SRV,
-        .custom_cmd_id = 0x00,
+        .custom_cmd_id = cmd,
         .data = {
             .type = ESP_ZB_ZCL_ATTR_TYPE_SET,
-            .size = sizeof(wsn_pkt_t),
-            .value = (void *)pkt,
+            .size = len,
+            .value = (void *)data,
         },
     };
 
@@ -80,6 +90,33 @@ uint8_t wsn_zb_send(uint16_t dst_short, const wsn_pkt_t *pkt)
     uint8_t tsn = esp_zb_zcl_custom_cluster_cmd_req(&req);
     esp_zb_lock_release();
     return tsn;
+}
+
+bool wsn_zb_post(uint16_t dst_short, uint8_t cmd, const void *data, uint8_t len)
+{
+    tx_item_t item = { .dst_short = dst_short, .cmd = cmd, .len = len };
+    if (s_tx_queue == NULL || len > sizeof(item.data)) {
+        return false;
+    }
+    memcpy(item.data, data, len);
+    return xQueueSend(s_tx_queue, &item, 0) == pdTRUE;
+}
+
+/* Task gui chung: lay ban tin tu hang doi va gui ngoai callback cua stack */
+static void tx_task(void *pvParameters)
+{
+    (void)pvParameters;
+    tx_item_t item;
+    while (1) {
+        if (xQueueReceive(s_tx_queue, &item, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        if (!wsn_zb_is_joined()) {
+            ESP_LOGW(TAG, "TX_DROP | cmd=%u toi 0x%04hx, chua o trong mang", item.cmd, item.dst_short);
+            continue;
+        }
+        wsn_zb_send(item.dst_short, item.cmd, item.data, item.len);
+    }
 }
 
 /* ---------------- Nhan goi ---------------- */
@@ -91,15 +128,17 @@ static esp_err_t handle_custom_cmd(const esp_zb_zcl_custom_cluster_command_messa
     if (msg->info.dst_endpoint != WSN_ENDPOINT_ID || msg->info.cluster != WSN_CUSTOM_CLUSTER_ID) {
         return ESP_OK;      // khong phai cluster cua WSN
     }
-    if (msg->data.value == NULL || msg->data.size < sizeof(wsn_pkt_t)) {
-        ESP_LOGW(TAG, "REJECT | payload sai kich thuoc (%u byte, can %u)",
-                 (unsigned)msg->data.size, (unsigned)sizeof(wsn_pkt_t));
+    uint8_t cmd = msg->info.command.id;
+    size_t need = (cmd == WSN_CMD_DATA) ? sizeof(wsn_pkt_t) : (cmd == WSN_CMD_ACK) ? sizeof(wsn_ack_t) : 0;
+    if (need == 0 || msg->data.value == NULL || msg->data.size < need) {
+        ESP_LOGW(TAG, "REJECT | cmd=%u, payload %u byte (can %u)",
+                 cmd, (unsigned)msg->data.size, (unsigned)need);
         return ESP_ERR_INVALID_SIZE;
     }
     if (s_cfg.on_rx != NULL) {
-        wsn_pkt_t pkt;
-        memcpy(&pkt, msg->data.value, sizeof(wsn_pkt_t));
-        s_cfg.on_rx(&pkt, msg->info.src_address.u.short_addr);
+        wsn_zb_rx_t rx = { .cmd = cmd, .src_short = msg->info.src_address.u.short_addr };
+        memcpy(&rx.pkt, msg->data.value, need);
+        s_cfg.on_rx(&rx);
     }
     return ESP_OK;
 }
@@ -223,19 +262,21 @@ static void zb_task(void *pvParameters)
         zb_cfg.nwk_cfg.zczr_cfg.max_children = 10;
     }
     esp_zb_init(&zb_cfg);
+    if (role == WSN_ROLE_END_DEVICE) {
+        /* rx-on-when-idle: nut cha gui APP_ACK thang toi ED, khong phai cho ED poll */
+        esp_zb_set_rx_on_when_idle(true);
+    }
 
     esp_zb_cluster_list_t *cluster_list = esp_zb_zcl_cluster_list_create();
     esp_zb_attribute_list_t *basic_cluster = esp_zb_basic_cluster_create(NULL);
     esp_zb_cluster_list_add_basic_cluster(cluster_list, basic_cluster, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
 
-    /* CLIENT: de gui goi len nut cha. SERVER: de Router/Coordinator nhan goi tu nut con
-     * (neu thieu server role, stack bo qua goi gui toi nut nay). */
+    /* CLIENT: de gui ban tin. SERVER: de nhan ban tin (neu thieu server role, stack bo qua lenh gui toi nut nay).
+     * End Device cung can SERVER de nhan APP_ACK tu nut cha. */
     esp_zb_attribute_list_t *custom_client = esp_zb_zcl_attr_list_create(WSN_CUSTOM_CLUSTER_ID);
     esp_zb_cluster_list_add_custom_cluster(cluster_list, custom_client, ESP_ZB_ZCL_CLUSTER_CLIENT_ROLE);
-    if (role != WSN_ROLE_END_DEVICE) {
-        esp_zb_attribute_list_t *custom_server = esp_zb_zcl_attr_list_create(WSN_CUSTOM_CLUSTER_ID);
-        esp_zb_cluster_list_add_custom_cluster(cluster_list, custom_server, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
-    }
+    esp_zb_attribute_list_t *custom_server = esp_zb_zcl_attr_list_create(WSN_CUSTOM_CLUSTER_ID);
+    esp_zb_cluster_list_add_custom_cluster(cluster_list, custom_server, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
 
     esp_zb_ep_list_t *ep_list = esp_zb_ep_list_create();
     esp_zb_endpoint_config_t ep_cfg = {
@@ -278,5 +319,11 @@ void wsn_zb_start(const wsn_zb_config_t *cfg)
     };
     ESP_ERROR_CHECK(esp_zb_platform_config(&config));
 
+    s_tx_queue = xQueueCreate(TX_QUEUE_LEN, sizeof(tx_item_t));
+    if (s_tx_queue == NULL) {
+        ESP_LOGE(TAG, "Khong tao duoc hang doi gui");
+        abort();
+    }
     xTaskCreate(zb_task, "wsn_zb", 4096, NULL, 5, NULL);
+    xTaskCreate(tx_task, "wsn_zb_tx", 4096, NULL, 4, NULL);
 }
