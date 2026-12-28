@@ -8,16 +8,17 @@
  *        ├─ N1 (Router, tang 2) ── N1.1 (End Device, tang 3)
  *        └─ N2 (Router, tang 2) ── N2.1 (End Device, tang 3)
  *
- * Nguong canh bao cua N1.1, N2.1 la gia tri tam: sua theo vi tri dat that.
+ * Nguong canh bao cua N2.1 la gia tri tam: sua theo vi tri dat that.
+ * period_s: chu ky gui (s). Nut va GW cung doc bang nay: doi chu ky thi nap lai ca nut va GW.
  */
 static const wsn_node_info_t s_topo[] = {
-    /* id          parent        level role                    name    low    high */
-    { WSN_ID_GW,  WSN_ID_NONE,  0,    WSN_ROLE_COORDINATOR,   "GW",   0.0f,  0.0f  },
-    { WSN_ID_N,   WSN_ID_GW,    1,    WSN_ROLE_ROUTER,        "N",    18.0f, 30.0f },
-    { WSN_ID_N1,  WSN_ID_N,     2,    WSN_ROLE_ROUTER,        "N1",   2.0f,  8.0f  },
-    { WSN_ID_N2,  WSN_ID_N,     2,    WSN_ROLE_ROUTER,        "N2",   18.0f, 25.0f },
-    { WSN_ID_N11, WSN_ID_N1,    3,    WSN_ROLE_END_DEVICE,    "N1.1", 2.0f,  8.0f  },
-    { WSN_ID_N21, WSN_ID_N2,    3,    WSN_ROLE_END_DEVICE,    "N2.1", 18.0f, 25.0f },
+    /* id          parent        level role                    name    low    high   period_s */
+    { WSN_ID_GW,  WSN_ID_NONE,  0,    WSN_ROLE_COORDINATOR,   "GW",   0.0f,  0.0f,  0 },
+    { WSN_ID_N,   WSN_ID_GW,    1,    WSN_ROLE_ROUTER,        "N",    18.0f, 30.0f, 5 },
+    { WSN_ID_N1,  WSN_ID_N,     2,    WSN_ROLE_ROUTER,        "N1",   18.0f, 30.0f, 5 },
+    { WSN_ID_N2,  WSN_ID_N,     2,    WSN_ROLE_ROUTER,        "N2",   18.0f, 25.0f, 5 },
+    { WSN_ID_N11, WSN_ID_N1,    3,    WSN_ROLE_END_DEVICE,    "N1.1", 18.0f, 30.0f, 5 },
+    { WSN_ID_N21, WSN_ID_N2,    3,    WSN_ROLE_END_DEVICE,    "N2.1", 18.0f, 25.0f, 5 },
 };
 
 #define TOPO_COUNT (sizeof(s_topo) / sizeof(s_topo[0]))

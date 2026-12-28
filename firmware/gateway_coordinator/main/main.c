@@ -12,8 +12,8 @@
 
 static const char *TAG = "GW_COORD";
 
-#define NODE_PERIOD_S             5      /* phai bang CONFIG_WSN_PERIOD_S cua cac nut */
-#define NODE_OFFLINE_TIMEOUT_MS   ((3 * NODE_PERIOD_S + 5) * 1000)   /* 3T + 5 s */
+/* 3T + 5 s, T = period_s cua tung nut trong bang topology */
+#define NODE_OFFLINE_TIMEOUT_MS(period_s)   ((3u * (uint32_t)(period_s) + 5u) * 1000u)
 #define NODE_STARTUP_GRACE_MS     60000
 #define NODE_MONITOR_PERIOD_MS    1000
 
@@ -126,7 +126,7 @@ static void node_watchdog_task(void *arg)
             portENTER_CRITICAL(&s_state_mux);
             TickType_t age = now - s_last_seen[i];
             /* (int32_t) age > 0: bo qua truong hop goi vua den sau khi lay 'now' */
-            if (s_state[i] == NODE_STATE_ONLINE && (int32_t)age >= (int32_t)pdMS_TO_TICKS(NODE_OFFLINE_TIMEOUT_MS)) {
+            if (s_state[i] == NODE_STATE_ONLINE && (int32_t)age >= (int32_t)pdMS_TO_TICKS(NODE_OFFLINE_TIMEOUT_MS(n->period_s))) {
                 reason = "data_timeout";
                 age_ms = (long)pdTICKS_TO_MS(age);
             } else if (s_state[i] == NODE_STATE_UNKNOWN &&

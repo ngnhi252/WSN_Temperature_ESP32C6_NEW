@@ -15,7 +15,7 @@
 static const char *TAG = "WSN_NODE";
 
 #define ALARM_HYST_C    1.0f    /* DHT11 phan giai 1 C */
-#define VBAT_FIXED_MV   3300    /* Gia tri gia: chua do pin */
+#define VBAT_NOT_MEASURED 0     /* Chua do pin: gui vbat = 0 */
 
 void app_main(void)
 {
@@ -35,8 +35,8 @@ void app_main(void)
             return;
         }
     }
-    ESP_LOGI(TAG, "Nut %s (id=%u), cha %s = 0x%04x",
-             me->name, me->id, wsn_topo_name(me->parent_id), parent);
+    ESP_LOGI(TAG, "Nut %s (id=%u), cha %s = 0x%04x, chu ky %u s",
+             me->name, me->id, wsn_topo_name(me->parent_id), parent, me->period_s);
 
     wsn_zb_config_t zb = { .role = me->role, .on_rx = NULL };
     if (wsn_topo_has_children(me->id)) {
@@ -53,8 +53,10 @@ void app_main(void)
     wsn_alarm_init(&alarm, me->temp_low_c, me->temp_high_c, ALARM_HYST_C);
     uint16_t seq = 0;
 
+    TickType_t last_wake = xTaskGetTickCount();
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(CONFIG_WSN_PERIOD_S * 1000));
+        /* vTaskDelayUntil: chu ky khong bi troi them thoi gian doc cam bien */
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS((uint32_t)me->period_s * 1000));
         if (!wsn_zb_is_joined()) {
             continue;
         }
@@ -67,7 +69,7 @@ void app_main(void)
 
         wsn_pkt_t pkt;
         wsn_pkt_make(&pkt, me->id, seq++, (uint32_t)(esp_timer_get_time() / 1000),
-                     VBAT_FIXED_MV, (uint8_t)st, s.temp_c, alarm.active);
+                     VBAT_NOT_MEASURED, (uint8_t)st, s.temp_c, alarm.active);
         uint8_t tsn = wsn_zb_send(parent, &pkt);
         ESP_LOGI(TAG, "SEND %s -> %s | seq=%u, temp=%.1f, flags=0x%02X, tsn=%u",
                  me->name, wsn_topo_name(me->parent_id), pkt.seq, s.temp_c, pkt.flags, tsn);

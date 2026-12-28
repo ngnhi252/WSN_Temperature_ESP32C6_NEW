@@ -2,17 +2,22 @@
 #define WSN_ALARM_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Canh bao nguong co hysteresis: bat khi ngoai [low, high], chi tat khi vao lai [low + hyst, high - hyst]. */
+#define WSN_ALARM_CONFIRM_COUNT  2   // so lan do lien tiep ngoai nguong moi bat ALARM
+
+/* Canh bao nguong co hysteresis: bat khi WSN_ALARM_CONFIRM_COUNT lan do lien tiep ngoai [low, high],
+ * chi tat khi vao lai [low + hyst, high - hyst]. */
 typedef struct {
-    float low;
-    float high;
-    float hyst;
-    bool  active;
+    float   low;
+    float   high;
+    float   hyst;
+    uint8_t exceed_count;   // so lan do lien tiep ngoai nguong khi chua ALARM
+    bool    active;
 } wsn_alarm_t;
 
 void wsn_alarm_init(wsn_alarm_t *a, float low, float high, float hyst);

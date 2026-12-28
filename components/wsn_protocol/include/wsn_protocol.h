@@ -40,7 +40,7 @@ typedef struct __attribute__((packed)) {
     uint16_t seq;          // Byte 1..2: So thu tu goi tin (0..65535)
     uint32_t ts;           // Byte 3..6: Thoi gian hoat dong uptime (ms)
     int16_t  temp_c_x100;  // Byte 7..8: Nhiet do * 100; = 0 va khong phai so do khi SENSOR_ERR = 1
-    uint16_t vbat_mv;      // Byte 9..10: Dien ap pin (mV)
+    uint16_t vbat_mv;      // Byte 9..10: Dien ap pin (mV); 0 = chua do
     uint8_t  flags;        // Byte 11: Thanh ghi co trang thai
 } wsn_pkt_t;
 

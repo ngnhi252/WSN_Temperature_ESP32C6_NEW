@@ -34,6 +34,7 @@ typedef struct {
     const char *name;
     float       temp_low_c;     // nguong canh bao duoi
     float       temp_high_c;    // nguong canh bao tren
+    uint16_t    period_s;       // chu ky gui (s); GW bao OFFLINE sau 3 * period_s + 5 s
 } wsn_node_info_t;
 
 size_t wsn_topo_count(void);

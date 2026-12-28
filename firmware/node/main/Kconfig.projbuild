@@ -8,7 +8,4 @@ menu "WSN node"
     config WSN_DHT_GPIO
         int "Chan DATA cua DHT11"
         default 4
-    config WSN_PERIOD_S
-        int "Chu ky gui (giay)"
-        default 5
 endmenu
