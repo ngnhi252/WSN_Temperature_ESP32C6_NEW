@@ -12,3 +12,10 @@ managed_components/
 wsn_logs/
 __pycache__/
 *.py[cod]
+
+# File ESP-IDF tu sinh tu sdkconfig.defaults
+sdkconfig
+sdkconfig.old
+
+# Ghi chu ca nhan
+note_log.md
