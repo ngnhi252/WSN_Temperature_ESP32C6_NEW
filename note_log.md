@@ -268,4 +268,4 @@ Code **chưa được build**. Các điểm dưới đây được suy ra từ v
 
 **Đã có từ bản gốc, chưa sửa**
 
-17. `cfg/n2_1.defaults` vẫn có `CONFIG_WSN_PARENT_ADDR=0x0000`, nên N2.1 sẽ dừng ngay khi khởi động. Cần điền short address của N2.
+17. ~~`cfg/n2_1.defaults` vẫn có `CONFIG_WSN_PARENT_ADDR=0x0000`~~ Đã điền `0xbaf5` (short address của N2, 29/12/2026).

@@ -88,7 +88,7 @@ ID 4 được để trống (trước đây dành cho N4). Cột `period_s` là 
 | N | `0x0000` | Cha là GW, nên code luôn dùng `0x0000` và bỏ qua giá trị cấu hình. |
 | N1, N2 | `0x923c` | Short address của N (đọc từ `src_addr` của gói N trong JSON gateway, 28/12/2026). |
 | N1.1 | `0x58c5` | Short address của N1 (đọc từ log `RX N1 ... src_short` của N, 29/12/2026). |
-| N2.1 | `0x0000` | **Chưa cấu hình.** Cha của N2.1 không phải GW mà địa chỉ vẫn là `0x0000`, nên `app_main` in lỗi `chua dien dia chi cua N2 vao CONFIG_WSN_PARENT_ADDR` và **thoát luôn**. N2.1 sẽ không gia nhập mạng và không gửi gì. Hãy điền short address của N2 trước khi nạp. |
+| N2.1 | `0xbaf5` | Short address của N2 (đọc từ log `RX N2 ... src_short` của N, 29/12/2026). |
 
 Khi gateway tạo mạng mới (factory reset hoặc xóa flash), short address có thể thay đổi. Lúc đó cần đọc lại log của từng node cha, sửa `cfg/*.defaults` rồi build và nạp lại các node con.
 
@@ -99,8 +99,9 @@ Khi gateway tạo mạng mới (factory reset hoặc xóa flash), short address 
 | Gateway | COM12 |
 | N | COM7 |
 | N1 | COM10 |
-| N1.1 | Chưa xác định |
-| N2, N2.1 | Chưa xác định (xem Device Manager) |
+| N1.1 | COM11 |
+| N2 | COM8 |
+| N2.1 | Chưa xác định (xem Device Manager) |
 
 Cổng COM có thể đổi khi cắm sang lỗ USB khác. Trước khi nạp, kiểm tra lại: board gateway in JSON `{"type":"telemetry",...}`, board node in `WSN_NODE: Nut <tên> ...`. Nạp nhầm firmware node vào cổng của gateway sẽ xóa gateway.
 
