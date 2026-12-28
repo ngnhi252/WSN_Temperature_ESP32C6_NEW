@@ -1,1 +1,3 @@
 CONFIG_ZB_ZED=y
+# Doi thanh CONFIG_WSN_DEEP_SLEEP=y de bat deep sleep cho N1.1, N2.1
+# CONFIG_WSN_DEEP_SLEEP is not set

@@ -8,4 +8,12 @@ menu "WSN node"
     config WSN_DHT_GPIO
         int "Chan DATA cua DHT11"
         default 4
+    config WSN_DEEP_SLEEP
+        bool "Deep sleep giua hai lan gui (chi End Device)"
+        depends on ZB_ZED
+        default n
+        help
+            Thuc day, vao lai mang, do, gui, cho APP_ACK toi da 2 s roi ngu het chu ky.
+            SEQ, TS va trang thai ALARM duoc giu trong RTC memory.
+            Router va gateway khong bao gio ngu.
 endmenu

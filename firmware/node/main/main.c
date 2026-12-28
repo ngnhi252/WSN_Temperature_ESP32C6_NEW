@@ -8,6 +8,11 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#if CONFIG_WSN_DEEP_SLEEP
+#include <string.h>
+#include "esp_sleep.h"
+#include "esp_attr.h"
+#endif
 #include "wsn_protocol.h"
 #include "wsn_topology.h"
 #include "wsn_alarm.h"
@@ -60,6 +65,71 @@ static void wait_ack_print_rtt(uint16_t seq, int64_t t0_us)
     printf("RTT_CSV,%s,%u,%ld\n", s_me->name, seq, rtt_ms);
 }
 
+/* Doc cam bien, cap nhat canh bao, gui mot goi DATA, cho APP_ACK va in RTT_CSV */
+static void measure_send(uint16_t parent, uint16_t seq, uint32_t ts_ms, wsn_alarm_t *alarm)
+{
+    wsn_sensor_sample_t s = {0};
+    wsn_sensor_status_t st = wsn_sensor_read(&s);
+    if (st == WSN_SENSOR_OK) {
+        wsn_alarm_update(alarm, s.temp_c);   /* loi cam bien thi giu trang thai cu */
+    }
+
+    wsn_pkt_t pkt;
+    wsn_pkt_make(&pkt, s_me->id, seq, ts_ms, VBAT_NOT_MEASURED, (uint8_t)st, s.temp_c, alarm->active);
+    xQueueReset(s_ack_queue);               /* bo ACK cu con sot */
+    int64_t t0_us = esp_timer_get_time();
+    uint8_t tsn = wsn_zb_send(parent, WSN_CMD_DATA, &pkt, sizeof(pkt));
+    ESP_LOGI(TAG, "SEND %s -> %s | seq=%u, temp=%.1f, flags=0x%02X, tsn=%u",
+             s_me->name, wsn_topo_name(s_me->parent_id), pkt.seq, s.temp_c, pkt.flags, tsn);
+    wait_ack_print_rtt(pkt.seq, t0_us);
+}
+
+#if CONFIG_WSN_DEEP_SLEEP
+#define RTC_MAGIC       0x57534E31u     /* "WSN1": s_rtc da duoc khoi tao */
+#define JOIN_WAIT_S     15              /* thuc day ma qua 15 s chua vao mang thi ngu tiep */
+
+/* Giu qua deep sleep trong RTC memory */
+typedef struct {
+    uint32_t    magic;
+    uint16_t    seq;            /* seq cua goi ke tiep */
+    uint64_t    ts_offset_ms;   /* thoi gian thuc + ngu cua cac chu ky truoc (ms) */
+    wsn_alarm_t alarm;          /* trang thai ALARM va so lan vuot nguong lien tiep */
+} rtc_state_t;
+
+static RTC_DATA_ATTR rtc_state_t s_rtc;
+
+/* End Device: thuc -> vao lai mang -> do -> gui -> cho ACK (toi da 2 s) -> ngu het chu ky. Khong tro ve. */
+static void deep_sleep_cycle(uint16_t parent)
+{
+    bool woke = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) && (s_rtc.magic == RTC_MAGIC);
+    if (!woke) {                            /* khoi dong nguoi: lam lai tu dau */
+        memset(&s_rtc, 0, sizeof(s_rtc));
+        s_rtc.magic = RTC_MAGIC;
+        wsn_alarm_init(&s_rtc.alarm, s_me->temp_low_c, s_me->temp_high_c, ALARM_HYST_C);
+        vTaskDelay(pdMS_TO_TICKS(2000));    /* DHT11 can ~1-2 s sau khi cap nguon */
+    }
+
+    int64_t deadline_us = esp_timer_get_time() + (int64_t)JOIN_WAIT_S * 1000000;
+    while (!wsn_zb_is_joined() && esp_timer_get_time() < deadline_us) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (wsn_zb_is_joined()) {
+        measure_send(parent, s_rtc.seq++, (uint32_t)(s_rtc.ts_offset_ms + esp_timer_get_time() / 1000), &s_rtc.alarm);
+    } else {
+        ESP_LOGW(TAG, "Khong vao duoc mang sau %d s, ngu va thu lai chu ky sau", JOIN_WAIT_S);
+    }
+
+    int64_t awake_ms = esp_timer_get_time() / 1000;
+    int64_t sleep_ms = (int64_t)s_me->period_s * 1000 - awake_ms;
+    if (sleep_ms < 1000) {
+        sleep_ms = 1000;
+    }
+    s_rtc.ts_offset_ms += (uint64_t)(awake_ms + sleep_ms);
+    ESP_LOGI(TAG, "Deep sleep %lld ms (thuc %lld ms), seq ke tiep=%u", sleep_ms, awake_ms, s_rtc.seq);
+    esp_deep_sleep((uint64_t)sleep_ms * 1000);
+}
+#endif
+
 void app_main(void)
 {
     const wsn_node_info_t *me = wsn_topo_get(CONFIG_WSN_NODE_ID);
@@ -95,6 +165,10 @@ void app_main(void)
     wsn_sensor_init(CONFIG_WSN_DHT_GPIO);
     wsn_zb_start(&zb);
 
+#if CONFIG_WSN_DEEP_SLEEP
+    deep_sleep_cycle(parent);               /* chi End Device (Kconfig: depends on ZB_ZED) */
+#endif
+
     vTaskDelay(pdMS_TO_TICKS(6000));        /* cho DHT11 on dinh va Zigbee vao mang */
     wsn_sensor_probe();
 
@@ -109,21 +183,6 @@ void app_main(void)
         if (!wsn_zb_is_joined()) {
             continue;
         }
-
-        wsn_sensor_sample_t s = {0};
-        wsn_sensor_status_t st = wsn_sensor_read(&s);
-        if (st == WSN_SENSOR_OK) {
-            wsn_alarm_update(&alarm, s.temp_c);   /* loi cam bien thi giu trang thai cu */
-        }
-
-        wsn_pkt_t pkt;
-        wsn_pkt_make(&pkt, me->id, seq++, (uint32_t)(esp_timer_get_time() / 1000),
-                     VBAT_NOT_MEASURED, (uint8_t)st, s.temp_c, alarm.active);
-        xQueueReset(s_ack_queue);               /* bo ACK cu con sot */
-        int64_t t0_us = esp_timer_get_time();
-        uint8_t tsn = wsn_zb_send(parent, WSN_CMD_DATA, &pkt, sizeof(pkt));
-        ESP_LOGI(TAG, "SEND %s -> %s | seq=%u, temp=%.1f, flags=0x%02X, tsn=%u",
-                 me->name, wsn_topo_name(me->parent_id), pkt.seq, s.temp_c, pkt.flags, tsn);
-        wait_ack_print_rtt(pkt.seq, t0_us);
+        measure_send(parent, seq++, (uint32_t)(esp_timer_get_time() / 1000), &alarm);
     }
 }
