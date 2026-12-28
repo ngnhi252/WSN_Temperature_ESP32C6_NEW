@@ -86,7 +86,7 @@ ID 4 được để trống (trước đây dành cho N4). Cột `period_s` là 
 | Node | Giá trị hiện tại | Ý nghĩa |
 |---|---|---|
 | N | `0x0000` | Cha là GW, nên code luôn dùng `0x0000` và bỏ qua giá trị cấu hình. |
-| N1, N2 | `0x029c` | Short address của N. |
+| N1, N2 | `0x923c` | Short address của N (đọc từ `src_addr` của gói N trong JSON gateway, 28/12/2026). |
 | N1.1 | `0xa91c` | Short address của N1. |
 | N2.1 | `0x0000` | **Chưa cấu hình.** Cha của N2.1 không phải GW mà địa chỉ vẫn là `0x0000`, nên `app_main` in lỗi `chua dien dia chi cua N2 vao CONFIG_WSN_PARENT_ADDR` và **thoát luôn**. N2.1 sẽ không gia nhập mạng và không gửi gì. Hãy điền short address của N2 trước khi nạp. |
 
@@ -96,11 +96,13 @@ Khi gateway tạo mạng mới (factory reset hoặc xóa flash), short address 
 
 | Board | Cổng |
 |---|---|
-| Gateway | COM5 |
+| Gateway | COM12 |
 | N | COM7 |
-| N1 | COM8 |
-| N1.1 | COM10 |
+| N1 | COM10 |
+| N1.1 | Chưa xác định |
 | N2, N2.1 | Chưa xác định (xem Device Manager) |
+
+Cổng COM có thể đổi khi cắm sang lỗ USB khác. Trước khi nạp, kiểm tra lại: board gateway in JSON `{"type":"telemetry",...}`, board node in `WSN_NODE: Nut <tên> ...`. Nạp nhầm firmware node vào cổng của gateway sẽ xóa gateway.
 
 ---
 
@@ -137,7 +139,7 @@ Ví dụ dưới đây theo dõi **một lần đo nhiệt độ của N1.1**, n
  ┌──────────────────────────────────────────────────────────────────────────┐
  │ ④ GATEWAY (Coordinator)                                                  │
  │    wsn_zb.c            : nhận 12 byte                                    │
- │    gateway main.c      : giải mã → in 1 dòng JSON ra cổng USB (COM5)     │
+ │    gateway main.c      : giải mã → in 1 dòng JSON ra cổng USB (COM12)    │
  │    (song song)         : task giám sát in JSON khi node mất tín hiệu     │
  └───────────────────────────────┬──────────────────────────────────────────┘
                                  │ dây USB, 115200 baud, mỗi packet 1 dòng
@@ -807,7 +809,7 @@ Cài `pyserial` bằng đúng trình Python dùng để chạy `wsn_node.py`.
 
 ```powershell
 cd "D:\HUST\2026.1\Wireless Sensor\wsn_temperature_new\firmware\gateway_coordinator"
-idf.py -p COM5 build flash monitor
+idf.py -p COM12 build flash monitor
 ```
 
 Gateway sẵn sàng khi log có `Da tao mang thanh cong` hoặc `Khoi dong lai, da co mang`, kèm PAN ID và `Short Addr: 0x0000`. Nếu thấy `Failed to find zb_storage partition`, kiểm tra project có dùng đúng `partitions.csv` không. Nếu cần, xóa `sdkconfig` và `build/` rồi build lại.
@@ -823,8 +825,8 @@ cd "D:\HUST\2026.1\Wireless Sensor\wsn_temperature_new"
 
 .\tools\build_node.ps1 -Node n1                 # chỉ build
 .\tools\build_node.ps1 -Node n  -Port COM7      # build + flash + monitor
-.\tools\build_node.ps1 -Node n1 -Port COM8
-.\tools\build_node.ps1 -Node n1_1 -Port COM10
+.\tools\build_node.ps1 -Node n1 -Port COM10
+.\tools\build_node.ps1 -Node n1_1 -Port COMx      # cổng của N1.1
 .\tools\build_node.ps1 n2 COMx                  # cũng chấp nhận tham số theo vị trí
 ```
 
@@ -903,7 +905,7 @@ Các cột: tên node, `seq`, RTT (ms) đo bằng `esp_timer` từ lúc gửi DA
 
 Cách lấy file CSV:
 
-1. Mở monitor của node (ví dụ `idf.py -B build/n1_1 -p COM10 monitor` trong `firmware/node`).
+1. Mở monitor của node (ví dụ `idf.py -B build/n1_1 -p COMx monitor` trong `firmware/node`).
 2. Nhấn **Ctrl+T rồi Ctrl+L** để monitor bắt đầu ghi toàn bộ log ra file (monitor in tên file). Nhấn lại để dừng ghi.
 3. Lọc các dòng RTT trong PowerShell:
 
@@ -915,11 +917,11 @@ Select-String -Path <file_log> -Pattern '^RTT_CSV,' | ForEach-Object { $_.Line }
 
 ## 7. Ghi log và báo cáo với `wsn_node.py`
 
-Đóng monitor của gateway trước, vì chỉ một chương trình được giữ COM5 tại một thời điểm. Sau đó chạy từ thư mục gốc của repo:
+Đóng monitor của gateway trước, vì chỉ một chương trình được giữ COM12 tại một thời điểm. Sau đó chạy từ thư mục gốc của repo:
 
 ```powershell
-py wsn_node.py --port COM5
-py wsn_node.py --port COM5 --test T3 --scenario xuyen_tuong --distance 5 --nodes 3,1,5 --expected 100
+py wsn_node.py --port COM12
+py wsn_node.py --port COM12 --test T3 --scenario xuyen_tuong --distance 5 --nodes 3,1,5 --expected 100
 ```
 
 | Tùy chọn | Ý nghĩa | Mặc định |
