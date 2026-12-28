@@ -77,17 +77,17 @@ APP_ACK chỉ dùng để **đo RTT**. Không có cơ chế gửi lại: mất D
 
 ## 3. Đường đi của một gói DATA từ N1.1 tới GW và APP_ACK quay về
 
-Ví dụ: N1.1 gửi gói `seq = 42`. Địa chỉ trong ví dụ lấy theo `cfg/*.defaults` hiện tại: N = `0x923c`, N1 = `0xa91c`; địa chỉ của N1.1 là bất kỳ (ở đây gọi là `0xBEEF`).
+Ví dụ: N1.1 gửi gói `seq = 42`. Địa chỉ trong ví dụ lấy theo `cfg/*.defaults` hiện tại: N = `0x923c`, N1 = `0x58c5`; địa chỉ của N1.1 là bất kỳ (ở đây gọi là `0xBEEF`).
 
 ### 3.1 DATA đi lên (3 chặng)
 
 | Chặng | Ở đâu | Việc xảy ra | Hàm |
 |---|---|---|---|
-| 0 | N1.1 | Đọc DHT11, cập nhật cảnh báo, đóng gói 12 byte (`relay_cnt = 0`). Xóa hàng đợi ACK, ghi `t0 = esp_timer_get_time()`, gửi tới N1 (`0xa91c`) | `measure_send()` → `wsn_pkt_make()` → `wsn_zb_send(parent, WSN_CMD_DATA, …)` trong `firmware/node/main/main.c` |
+| 0 | N1.1 | Đọc DHT11, cập nhật cảnh báo, đóng gói 12 byte (`relay_cnt = 0`). Xóa hàng đợi ACK, ghi `t0 = esp_timer_get_time()`, gửi tới N1 (`0x58c5`) | `measure_send()` → `wsn_pkt_make()` → `wsn_zb_send(parent, WSN_CMD_DATA, …)` trong `firmware/node/main/main.c` |
 | 1 | N1.1 → N1 | Stack của N1 nhận frame, kiểm tra cmd `0x00` và ≥ 12 byte, gắn RSSI/LQI | `handle_custom_cmd()` trong `components/wsn_zb/wsn_zb.c` |
 | | N1 | `on_rx()` thấy không phải ACK của mình → chuyển cho relay. Relay kiểm tra N1.1 thuộc cây con, **ghi nhớ địa chỉ N1.1 = `0xBEEF`**, in `RX ... rssi, lqi`, chống trùng, `relay_cnt = 1`, xếp vào hàng đợi gửi chung | `on_rx()` (node `main.c`) → `wsn_relay_on_rx()` → `relay_data()` → `wsn_zb_post(N, WSN_CMD_DATA, …)` |
 | | N1 | Task `wsn_zb_tx` lấy ra và gửi lên N (`0x923c`) | `tx_task()` → `wsn_zb_send()` |
-| 2 | N1 → N | Giống chặng 1. N ghi nhớ **địa chỉ N1 = `0xa91c`** (vì `wsn_topo_next_hop_down(N, N1.1) = N1`), `relay_cnt = 2`, gửi lên GW (`0x0000`) | `relay_data()` → `wsn_zb_post(0x0000, …)` → `tx_task()` |
+| 2 | N1 → N | Giống chặng 1. N ghi nhớ **địa chỉ N1 = `0x58c5`** (vì `wsn_topo_next_hop_down(N, N1.1) = N1`), `relay_cnt = 2`, gửi lên GW (`0x0000`) | `relay_data()` → `wsn_zb_post(0x0000, …)` → `tx_task()` |
 | 3 | N → GW | GW nhận, kiểm tra `node_id`. **Xếp APP_ACK `{5, 42}` gửi về `src_short = 0x923c` (N)**. Đánh dấu dup, cập nhật online, in JSON `telemetry` có `hop = 3`, `src_addr = 0x923C`, `rssi`, `lqi` của chặng N → GW | `on_rx()` trong `firmware/gateway_coordinator/main/main.c` |
 
 ### 3.2 APP_ACK quay về (3 chặng)
@@ -95,7 +95,7 @@ Ví dụ: N1.1 gửi gói `seq = 42`. Địa chỉ trong ví dụ lấy theo `cf
 | Chặng | Ở đâu | Việc xảy ra | Hàm |
 |---|---|---|---|
 | 1 | GW → N | Task `wsn_zb_tx` của GW gửi ACK 3 byte tới N | `tx_task()` → `wsn_zb_send(0x923c, WSN_CMD_ACK, …)` |
-| | N | `on_rx()`: ACK nhưng `node_id = 5` không phải N → chuyển cho relay. `wsn_topo_next_hop_down(N, N1.1) = N1`, địa chỉ đã học là `0xa91c` → xếp vào hàng đợi | `relay_ack()` → `wsn_zb_post(0xa91c, WSN_CMD_ACK, …)` |
+| | N | `on_rx()`: ACK nhưng `node_id = 5` không phải N → chuyển cho relay. `wsn_topo_next_hop_down(N, N1.1) = N1`, địa chỉ đã học là `0x58c5` → xếp vào hàng đợi | `relay_ack()` → `wsn_zb_post(0x58c5, WSN_CMD_ACK, …)` |
 | 2 | N → N1 | Giống trên: `next_hop_down(N1, N1.1) = N1.1`, địa chỉ đã học `0xBEEF` | `relay_ack()` → `wsn_zb_post(0xBEEF, …)` |
 | 3 | N1 → N1.1 | N1.1 là End Device nhưng có server role của cluster và rx-on-when-idle, nên nhận ngay (không chờ poll). `on_rx()` thấy ACK của chính mình → đẩy `{seq 42, thời điểm nhận}` vào hàng đợi ACK | `on_rx()` (node `main.c`) |
 | | N1.1 | `wait_ack_print_rtt()` đang chờ (tối đa 2 s) nhận được đúng `seq 42` → `rtt = (t_nhận − t0) / 1000` → in `RTT_CSV,N1.1,42,<rtt_ms>`. Quá 2 s thì in `-1`. ACK đến muộn của gói cũ bị bỏ | `wait_ack_print_rtt()` |
