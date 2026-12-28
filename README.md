@@ -4,7 +4,9 @@ Firmware ESP-IDF (ESP32-C6) cho mạng cảm biến nhiệt độ Zigbee:
 
 - Một **gateway** đóng vai Coordinator.
 - Năm **node** đọc DHT11. Node Router vừa gửi số đo của chính nó, vừa chuyển tiếp (relay) packet của các node con lên node cha.
-- Gateway in mỗi packet nhận được thành một dòng JSON qua UART.
+- Gateway in mỗi packet nhận được thành một dòng JSON qua UART và trả **APP_ACK** về node nguồn. Node nguồn đo RTT và in ra log dạng `RTT_CSV`.
+- End Device (N1.1, N2.1) có thể bật deep sleep giữa hai lần gửi (`CONFIG_WSN_DEEP_SLEEP`, mặc định tắt).
+- Chi tiết thay đổi so với bản gốc `45c69d6`: xem `note_log.md`.
 - Chương trình Python `wsn_node.py` trên máy tính đọc các dòng JSON này, lưu vào CSV/SQLite và tính PDR theo số thứ tự packet (`seq`).
 
 ---
@@ -14,24 +16,24 @@ Firmware ESP-IDF (ESP32-C6) cho mạng cảm biến nhiệt độ Zigbee:
 ```text
 wsn_temperature_new/
 ├── components/                     # Component ESP-IDF dùng chung cho gateway và node
-│   ├── wsn_protocol/               # Packet 12 byte wsn_pkt_t, kênh/cluster/endpoint, bit flags
-│   ├── wsn_topology/               # Bảng cây mạng: ID, cha, tầng, vai trò, tên, ngưỡng nhiệt
+│   ├── wsn_protocol/               # DATA 12 byte wsn_pkt_t, APP_ACK 3 byte wsn_ack_t, kênh/cluster/endpoint, bit flags
+│   ├── wsn_topology/               # Bảng cây mạng: ID, cha, tầng, vai trò, tên, ngưỡng nhiệt, chu kỳ
 │   ├── wsn_sensor/                 # Driver DHT11 bit-bang qua GPIO open-drain
-│   ├── wsn_alarm/                  # Cảnh báo ngưỡng nhiệt có hysteresis
-│   ├── wsn_relay/                  # Hàng đợi + chống trùng + chuyển tiếp packet (chỉ Router)
-│   └── wsn_zb/                     # Khởi tạo stack Zigbee, tạo/gia nhập mạng, gửi/nhận packet
+│   ├── wsn_alarm/                  # Cảnh báo ngưỡng: bật sau 2 lần vượt liên tiếp, tắt có hysteresis
+│   ├── wsn_relay/                  # Chống trùng, chuyển DATA lên cha và APP_ACK xuống con (chỉ Router)
+│   └── wsn_zb/                     # Stack Zigbee, tạo/gia nhập mạng, gửi/nhận, hàng đợi gửi chung, RSSI/LQI
 │       └── idf_component.yml       # esp-zigbee-lib / esp-zboss-lib ~1.6.0
 ├── firmware/
 │   ├── gateway_coordinator/        # Project ESP-IDF của gateway
-│   │   ├── main/main.c             # Nhận packet, theo dõi online/offline, in JSON
+│   │   ├── main/main.c             # Nhận DATA, trả APP_ACK, theo dõi online/offline, in JSON
 │   │   ├── partitions.csv          # Có zb_storage, zb_fct
 │   │   └── sdkconfig.defaults      # esp32c6, Zigbee ZCZR, radio native
 │   └── node/                       # Project ESP-IDF dùng chung cho mọi node
-│       ├── main/main.c             # Vòng lặp đo – đóng gói – gửi
-│       ├── main/Kconfig.projbuild  # WSN_NODE_ID, WSN_PARENT_ADDR, WSN_DHT_GPIO, WSN_PERIOD_S
+│       ├── main/main.c             # Vòng lặp đo – đóng gói – gửi – chờ APP_ACK (RTT); deep sleep cho ED
+│       ├── main/Kconfig.projbuild  # WSN_NODE_ID, WSN_PARENT_ADDR, WSN_DHT_GPIO, WSN_DEEP_SLEEP
 │       ├── cfg/<node>.defaults     # ID và short address cha của từng node
 │       ├── cfg/role_router.defaults# CONFIG_ZB_ZCZR=y
-│       ├── cfg/role_ed.defaults    # CONFIG_ZB_ZED=y
+│       ├── cfg/role_ed.defaults    # CONFIG_ZB_ZED=y, CONFIG_WSN_DEEP_SLEEP (mặc định tắt)
 │       ├── partitions.csv
 │       └── sdkconfig.defaults
 ├── tools/build_node.ps1            # Build (và nạp + monitor) cho một node
@@ -66,16 +68,16 @@ graph BT
     N --> GW["GW (id 0)<br/>Coordinator, 0x0000"]
 ```
 
-| Tên | ID | Tầng | Vai trò | Cha | Ngưỡng cảnh báo (°C) | Tham số `-Node` | File cfg |
-|---|---:|---:|---|---|---|---|---|
-| GW | 0 | 0 | Coordinator | — | — | (project gateway) | — |
-| N | 3 | 1 | Router | GW | 18 – 30 | `n` | `n.defaults` |
-| N1 | 1 | 2 | Router | N | 2 – 8 | `n1` | `n1.defaults` |
-| N2 | 2 | 2 | Router | N | 18 – 25 | `n2` | `n2.defaults` |
-| N1.1 | 5 | 3 | End Device | N1 | 2 – 8 | `n1_1` | `n1_1.defaults` |
-| N2.1 | 6 | 3 | End Device | N2 | 18 – 25 | `n2_1` | `n2_1.defaults` |
+| Tên | ID | Tầng | Vai trò | Cha | Ngưỡng cảnh báo (°C) | Chu kỳ `period_s` | Tham số `-Node` | File cfg |
+|---|---:|---:|---|---|---|---:|---|---|
+| GW | 0 | 0 | Coordinator | — | — | — | (project gateway) | — |
+| N | 3 | 1 | Router | GW | 18 – 30 | 5 s | `n` | `n.defaults` |
+| N1 | 1 | 2 | Router | N | 18 – 30 | 5 s | `n1` | `n1.defaults` |
+| N2 | 2 | 2 | Router | N | 18 – 25 | 5 s | `n2` | `n2.defaults` |
+| N1.1 | 5 | 3 | End Device | N1 | 18 – 30 | 5 s | `n1_1` | `n1_1.defaults` |
+| N2.1 | 6 | 3 | End Device | N2 | 18 – 25 | 5 s | `n2_1` | `n2_1.defaults` |
 
-ID 4 được để trống (trước đây dành cho N4). Ngưỡng 2–8 °C của N1/N1.1 là giá trị mẫu cho kịch bản tủ lạnh. Nếu đặt hai node này ở nhiệt độ phòng thì cờ ALARM sẽ luôn bật.
+ID 4 được để trống (trước đây dành cho N4). Cột `period_s` là chu kỳ gửi của từng node. Node đọc cột này để biết bao lâu gửi một lần; gateway đọc cùng cột này để tính timeout offline của từng node. Đổi chu kỳ thì phải nạp lại **cả node lẫn gateway**.
 
 ### Địa chỉ cha (`CONFIG_WSN_PARENT_ADDR`)
 
@@ -149,6 +151,8 @@ Ví dụ dưới đây theo dõi **một lần đo nhiệt độ của N1.1**, n
 
 Router (N, N1, N2) làm **hai việc song song**: đo và gửi số đo của chính nó (giống ①), đồng thời chuyển tiếp packet của node con (②, ③).
 
+**APP_ACK đi ngược lại.** Ngay khi nhận DATA ở ④, gateway trả một gói APP_ACK 3 byte (`node_id`, `seq`) về **chặng vừa gửi tới** (N). N tra `wsn_topo_next_hop_down()` để biết con nào dẫn tới N1.1 (là N1) và gửi xuống địa chỉ của N1 mà nó đã học được từ gói DATA đi lên. N1 làm tương tự và gửi tới N1.1. N1.1 lấy thời điểm nhận ACK trừ thời điểm gửi DATA để ra RTT và in `RTT_CSV,N1.1,<seq>,<rtt_ms>`. Quá 2 s không có ACK thì in `-1`. RTT **không** được gửi lên gateway. Đường đi chi tiết từng chặng: xem `note_log.md`, mục 3.
+
 ### 3.2 Dữ liệu đổi "hình dạng" qua từng chặng
 
 Vẫn là con số 24 °C đó, nhưng ở mỗi chặng nó được biểu diễn khác nhau:
@@ -157,9 +161,9 @@ Vẫn là con số 24 °C đó, nhưng ở mỗi chặng nó được biểu di�
 |---|---|---|
 | Dây DATA của DHT11 | 40 xung điện. Xung cao ngắn (~27 µs) là bit 0, xung dài (~70 µs) là bit 1 | `_‾_‾‾‾_‾_...` |
 | Trong RAM của node | 5 byte DHT11 → struct `wsn_sensor_sample_t` | `temp_c = 24.0`, `hum_pct = 60.0` |
-| Gói tin trên sóng Zigbee | Struct `wsn_pkt_t`, 12 byte, little-endian | `05 2A00 FA470300 6009 E40C 00` |
-| Sau 2 lần relay (tới GW) | Vẫn 12 byte đó, chỉ khác byte `flags` (bit 6–7 = 2) | `... E40C 80` |
-| Cổng USB của gateway | Một dòng chữ JSON | `{"type":"telemetry","node_id":5,"temp":24.00,...,"hop":3}` |
+| Gói tin trên sóng Zigbee | Struct `wsn_pkt_t`, 12 byte, little-endian | `05 2A00 FA470300 6009 0000 00` |
+| Sau 2 lần relay (tới GW) | Vẫn 12 byte đó, chỉ khác byte `flags` (bit 6–7 = 2) | `... 0000 80` |
+| Cổng USB của gateway | Một dòng chữ JSON | `{"type":"telemetry","node_id":5,"temp":24.00,...,"hop":3,"rssi":-52,"lqi":255,...}` |
 | Trên máy tính | Một dòng CSV + một bản ghi SQLite | `2026-12-16T14:54:02.123,...,24.0,...` |
 | Cuối lần đo | Một dòng tổng kết cho mỗi node | `N1.1, hop 3, nhận 98/100, PDR 98%, DAT` |
 
@@ -170,7 +174,7 @@ Cách đọc 12 byte trong ví dụ trên:
 2A 00       → seq     = 0x002A = 42
 FA 47 03 00 → ts      = 0x000347FA = 215034 ms (node đã chạy ~3,6 phút)
 60 09       → temp    = 0x0960 = 2400 → 24.00 °C
-E4 0C       → vbat    = 0x0CE4 = 3300 mV
+00 00       → vbat    = 0 (chưa đo pin)
 00 / 80     → flags   = 0x00 khi rời N1.1; 0x80 (relay_cnt = 2) khi tới GW
 ```
 
@@ -190,19 +194,21 @@ E4 0C       → vbat    = 0x0CE4 = 3300 mV
 
 #### 3.3.2 Vòng lặp node: `firmware/node/main/main.c`
 
-1. Tra `CONFIG_WSN_NODE_ID` trong bảng topology để biết vai trò, cha và ngưỡng nhiệt của node.
+1. Tra `CONFIG_WSN_NODE_ID` trong bảng topology để biết vai trò, cha, ngưỡng nhiệt và chu kỳ `period_s` của node.
 2. Xác định địa chỉ cha. Nếu cha là GW thì dùng `0x0000`; nếu không thì dùng `CONFIG_WSN_PARENT_ADDR`.
-3. Nếu node có con thì gọi `wsn_relay_start()` và đăng ký `on_rx = wsn_relay_on_rx`.
+3. Tạo hàng đợi ACK. Đăng ký `on_rx` của `main.c`: APP_ACK của chính node thì đưa vào hàng đợi ACK, các gói khác chuyển cho `wsn_relay_on_rx()` nếu node có con (khi đó gọi `wsn_relay_start()` trước).
 4. Gọi `wsn_sensor_init()`, sau đó `wsn_zb_start()`.
-5. Chờ 6 s rồi gọi `wsn_sensor_probe()` để thử đọc cảm biến một lần lúc khởi động.
-6. Vòng lặp vô hạn, mỗi vòng:
-   - Chờ `CONFIG_WSN_PERIOD_S` giây.
+5. Nếu bật `CONFIG_WSN_DEEP_SLEEP` (chỉ End Device): chạy `deep_sleep_cycle()` và không bao giờ tới bước 6 (xem mục 6.5).
+6. Chờ 6 s rồi gọi `wsn_sensor_probe()` để thử đọc cảm biến một lần lúc khởi động.
+7. Vòng lặp vô hạn, mỗi vòng:
+   - `vTaskDelayUntil(period_s)`.
    - Nếu `wsn_zb_is_joined()` trả về false thì bỏ qua vòng này. Khi đó `seq` **không tăng**.
-   - Gọi `wsn_sensor_read()`. Nếu đọc thành công thì gọi `wsn_alarm_update()`. Nếu lỗi thì giữ nguyên trạng thái cảnh báo cũ.
-   - `wsn_pkt_make()` đóng gói `node_id`, `seq++`, `ts` (uptime tính bằng ms), `vbat` (cố định **3300 mV**, `VBAT_FIXED_MV`), mã lỗi, nhiệt độ và trạng thái alarm.
-   - `wsn_zb_send(parent, &pkt)` gửi packet đi, rồi in log `SEND <node> -> <cha> | seq=..., temp=..., flags=..., tsn=...`.
+   - `measure_send()`: gọi `wsn_sensor_read()`. Nếu đọc thành công thì gọi `wsn_alarm_update()`. Nếu lỗi thì giữ nguyên trạng thái cảnh báo cũ.
+   - `wsn_pkt_make()` đóng gói `node_id`, `seq++`, `ts` (uptime tính bằng ms), `vbat = 0` (chưa đo pin, `VBAT_NOT_MEASURED`), mã lỗi, nhiệt độ và trạng thái alarm.
+   - Xóa hàng đợi ACK, ghi `t0 = esp_timer_get_time()`, `wsn_zb_send(parent, WSN_CMD_DATA, ...)` rồi in log `SEND <node> -> <cha> | seq=..., temp=..., flags=..., tsn=...`.
+   - `wait_ack_print_rtt()`: chờ APP_ACK có đúng `seq` tối đa 2 s, in `RTT_CSV,<tên>,<seq>,<rtt_ms>` (`-1` nếu quá hạn).
 
-Chu kỳ gửi thực tế là `CONFIG_WSN_PERIOD_S` cộng thời gian đọc cảm biến, vì code dùng `vTaskDelay` chứ không dùng `vTaskDelayUntil`. Khi DHT11 đọc tốt, mỗi vòng dài hơn khoảng 25 ms. Khi DHT11 lỗi, mỗi vòng dài thêm khoảng 3,4 s. Packet đầu tiên được gửi khoảng 11 s sau khi khởi động.
+Vì dùng `vTaskDelayUntil`, chu kỳ gửi giữ đúng `period_s` dù thời gian đọc cảm biến và chờ ACK thay đổi (miễn tổng thời gian một vòng không vượt `period_s`). Packet đầu tiên được gửi khoảng 11 s sau khi khởi động.
 
 #### 3.3.3 Định dạng packet `wsn_pkt_t`: `components/wsn_protocol/include/wsn_protocol.h`
 
@@ -214,51 +220,60 @@ Struct `packed`, đúng 12 byte (có `_Static_assert` kiểm tra), little-endian
 | 1–2 | `seq` | `uint16_t` | Số thứ tự. Bắt đầu từ 0 sau mỗi lần reset, quay vòng sau 65535. |
 | 3–6 | `ts` | `uint32_t` | Uptime của node nguồn (ms). |
 | 7–8 | `temp_c_x100` | `int16_t` | Nhiệt độ × 100 (cắt phần lẻ). Bằng **0** khi có lỗi cảm biến. |
-| 9–10 | `vbat_mv` | `uint16_t` | Điện áp pin (mV). Hiện cố định 3300. |
+| 9–10 | `vbat_mv` | `uint16_t` | Điện áp pin (mV). Hiện luôn là **0**, nghĩa là chưa đo. |
 | 11 | `flags` | `uint8_t` | Xem bảng bên dưới. |
 
 | Bit `flags` | Macro | Ý nghĩa |
 |---|---|---|
 | 0 | `WSN_FLAG_SENSOR_ERR` | Lỗi cảm biến. |
 | 1 | `WSN_FLAG_LOW_BAT` | Pin yếu. Đã định nghĩa nhưng **chưa có code nào bật bit này**. |
-| 2 | `WSN_FLAG_ALARM` | Nhiệt độ vượt ngưỡng (có hysteresis). |
+| 2 | `WSN_FLAG_ALARM` | Nhiệt độ vượt ngưỡng 2 lần đo liên tiếp (tắt có hysteresis). |
 | 3–5 | `WSN_SENSOR_ERR_MASK` | Mã lỗi: 1 `NO_RESPONSE`, 2 `BUS_LOW`, 3 `TIMING`, 4 `CHECKSUM`. |
 | 6–7 | `WSN_RELAY_CNT_MASK` | Số lần đã relay (0–3, dừng tăng ở 3). Số hop ứng dụng = `relay_cnt + 1`. |
 
-Cách gói tin được truyền qua Zigbee (`wsn_zb_send()` trong `components/wsn_zb/wsn_zb.c`):
+Gói thứ hai là **APP_ACK** (`wsn_ack_t`, `packed`, đúng 3 byte): byte 0 `node_id` (node nguồn của DATA được xác nhận), byte 1–2 `seq`. Cluster `0xFC01` chỉ có hai gói này:
+
+| `custom_cmd_id` | Macro | Payload | Hướng |
+|---|---|---|---|
+| `0x00` | `WSN_CMD_DATA` | `wsn_pkt_t`, 12 byte | node → cha → … → GW |
+| `0x01` | `WSN_CMD_ACK` | `wsn_ack_t`, 3 byte | GW → … → con → node nguồn |
+
+Cách gói tin được truyền qua Zigbee (`wsn_zb_send(dst, cmd, data, len)` trong `components/wsn_zb/wsn_zb.c`):
 
 - Hàm gọi là `esp_zb_zcl_custom_cluster_cmd_req`.
-- Chế độ địa chỉ `16_ENDP_PRESENT`, gửi **unicast tới short address** của cha.
-- Endpoint nguồn và đích đều là 1; profile HA (`0x0104`); cluster `0xFC01`; `custom_cmd_id = 0x00`; hướng client → server.
-- Payload là 12 byte của struct.
+- Chế độ địa chỉ `16_ENDP_PRESENT`, gửi **unicast tới short address** đích.
+- Endpoint nguồn và đích đều là 1; profile HA (`0x0104`); cluster `0xFC01`; `custom_cmd_id = cmd`; hướng client → server.
 - Kênh cố định **25** (`esp_zb_set_primary_network_channel_set(1 << 25)`).
-- Hàm chỉ trả về TSN. **Không có ACK hay gửi lại ở tầng ứng dụng.**
+- Hàm chỉ trả về TSN. APP_ACK chỉ dùng để **đo RTT**; **không có gửi lại** ở tầng ứng dụng.
+- Code chạy trong callback của stack (relay, gateway) không gọi `wsn_zb_send()` mà gọi `wsn_zb_post()`: bản tin vào **hàng đợi gửi chung** 16 phần tử và task `wsn_zb_tx` gửi sau.
 
 #### 3.3.4 Nhận và relay ở Router: `components/wsn_relay/wsn_relay.c`
 
-1. Stack Zigbee gọi `zb_action_handler` → `handle_custom_cmd()`. Hàm này kiểm tra endpoint, cluster và kích thước payload (≥ 12 byte), rồi `memcpy` payload ra `wsn_pkt_t` và gọi `on_rx(pkt, src_short)`.
-2. `wsn_relay_on_rx()` chạy trong ngữ cảnh của stack Zigbee:
+1. Stack Zigbee gọi `zb_action_handler` → `handle_custom_cmd()`. Hàm này kiểm tra endpoint, cluster, mã lệnh (`0x00` hoặc `0x01`) và kích thước payload (≥ 12 byte cho DATA, ≥ 3 byte cho ACK), rồi chép payload vào `wsn_zb_rx_t` (`cmd`, `src_short`, `rssi`, `lqi`, `pkt`/`ack`) và gọi `on_rx(&rx)`.
+2. `wsn_relay_on_rx()` chạy trong ngữ cảnh của stack Zigbee. Với **DATA** (`relay_data()`):
    - Kiểm tra `node_id` có thuộc cây con của node hiện tại không (`wsn_topo_is_descendant`). Nếu không thì log `REJECT`.
+   - **Học địa chỉ con**: con dẫn tới nguồn là `wsn_topo_next_hop_down(self, node_id)`; ghi `src_short` của frame vào `s_child_short[]`. Khi địa chỉ đổi thì log `ROUTE | <con> = 0x....`.
+   - Log `RX ... rssi=..., lqi=...` (RSSI/LQI của chặng vừa nhận).
    - Chống trùng theo cặp (node nguồn, `seq`): mỗi node nguồn nhớ 16 `seq` gần nhất, coi là trùng nếu cùng `seq` đã thấy trong **60 s**. Nếu trùng thì log `DUP`.
-   - Đưa packet vào hàng đợi dài **8**. Nếu hàng đợi đầy thì log `DROP`.
-3. Task `forward_task` (ưu tiên 4) lấy packet ra khỏi hàng đợi:
-   - Nếu node chưa ở trong mạng thì bỏ packet (`DROP`).
-   - Nếu đã ở trong mạng thì tăng `relay_cnt` bằng `wsn_pkt_inc_relay()`, gửi lên cha bằng `wsn_zb_send(parent_short)` và log `FORWARD ... (rx= fwd= dup= rej= drop=)`.
+   - Tăng `relay_cnt` bằng `wsn_pkt_inc_relay()` rồi `wsn_zb_post(parent_short, WSN_CMD_DATA, ...)`. Hàng đợi gửi chung đầy thì log `DROP`, ngược lại log `FORWARD ... (rx= fwd= dup= rej= drop=)`.
+3. Với **APP_ACK** (`relay_ack()`): tìm con dẫn tới `ack.node_id` bằng `wsn_topo_next_hop_down()`, lấy địa chỉ đã học, `wsn_zb_post(địa chỉ con, WSN_CMD_ACK, ...)`. Chưa biết địa chỉ hoặc hàng đợi đầy thì log `ACK_DROP`.
+4. Task `wsn_zb_tx` (trong `wsn_zb.c`) gửi bản tin ra. Nếu node chưa ở trong mạng thì bỏ và log `TX_DROP`.
 
 Việc relay này diễn ra ở **tầng ứng dụng**. Bên dưới, mỗi lần unicast từ con lên cha vẫn có thể đi qua mesh routing của Zigbee qua nhiều hop vô tuyến. End Device cũng có thể gia nhập mạng qua một router khác với cha logic của nó. Vì vậy `hop` trong báo cáo là số hop **logic**, không phải số hop vô tuyến.
 
 #### 3.3.5 Gateway: `firmware/gateway_coordinator/main/main.c`
 
-`on_rx()` được `wsn_zb` gọi khi có packet tới:
+`on_rx()` được `wsn_zb` gọi khi có bản tin tới (gateway chỉ xử lý DATA, bỏ qua bản tin khác):
 
 1. Bỏ packet nếu `node_id` không có trong topology hoặc là GW.
-2. Đánh dấu `dup=1` nếu `seq` bằng `seq` của packet trước đó từ cùng node. Gateway chỉ so với packet liền trước và vẫn in packet trùng ra.
-3. Cập nhật trạng thái online và `last_seen` của node. Nếu node chuyển từ UNKNOWN hoặc OFFLINE sang online, in JSON `node_status` với `online`.
-4. In một dòng JSON `telemetry`. Mutex `s_out_mutex` đảm bảo các dòng không bị chen lẫn nhau.
+2. Trả APP_ACK (`node_id`, `seq`) bằng `wsn_zb_post(src_short, WSN_CMD_ACK, ...)`, tức là về **chặng vừa gửi tới**. Gói trùng cũng được ACK, vì ACK trước có thể đã mất. Hàng đợi đầy thì log `ACK_DROP`.
+3. Đánh dấu `dup=1` nếu `seq` bằng `seq` của packet trước đó từ cùng node. Gateway chỉ so với packet liền trước và vẫn in packet trùng ra.
+4. Cập nhật trạng thái online và `last_seen` của node. Nếu node chuyển từ UNKNOWN hoặc OFFLINE sang online, in JSON `node_status` với `online`.
+5. In một dòng JSON `telemetry`. Mutex `s_out_mutex` đảm bảo các dòng không bị chen lẫn nhau.
 
 `node_watchdog_task()` chạy mỗi 1 s:
 
-- Nếu một node đang ONLINE mà không nhận được packet trong `NODE_OFFLINE_TIMEOUT_MS = (3 × NODE_PERIOD_S + 5) s` (20 s với chu kỳ 5 s), gateway in `node_status` offline với `reason="data_timeout"`.
+- Nếu một node đang ONLINE mà không nhận được packet trong `NODE_OFFLINE_TIMEOUT_MS(period_s) = (3 × period_s + 5) s`, gateway in `node_status` offline với `reason="data_timeout"`. `period_s` lấy từ bảng topology, **riêng từng node** (20 s với chu kỳ 5 s).
 - Nếu sau `NODE_STARTUP_GRACE_MS = 60 s` từ lúc khởi động mà vẫn chưa nhận packet nào từ một node, gateway in offline với `reason="startup_no_data"`.
 
 Đầu ra là UART console mặc định của gateway (`CONFIG_ESP_CONSOLE_UART_DEFAULT`), baud **115200**. Các dòng log ESP-IDF như `I (...) GW_COORD: ...` cũng đi chung UART với JSON.
@@ -267,8 +282,8 @@ Việc relay này diễn ra ở **tầng ứng dụng**. Bên dưới, mỗi l�
 
 ```json
 {"type":"telemetry","node_id":5,"name":"N1.1","seq":42,"ts":215034,"temp":24.00,
- "sensor_ok":true,"sensor_error_code":0,"sensor_error":null,"vbat":3300,"flags":128,
- "src_addr":"0xA91C","relay_cnt":2,"hop":3,"dup":0}
+ "sensor_ok":true,"sensor_error_code":0,"sensor_error":null,"vbat":0,"flags":128,
+ "src_addr":"0x029C","relay_cnt":2,"hop":3,"rssi":-52,"lqi":255,"dup":0}
 ```
 
 | Trường | Nguồn |
@@ -277,6 +292,8 @@ Việc relay này diễn ra ở **tầng ứng dụng**. Bên dưới, mỗi l�
 | `sensor_ok`, `sensor_error_code`, `sensor_error` | Lấy từ bit 0 và bit 3–5 của `flags`. `sensor_error` là tên lỗi dạng chuỗi hoặc `null`. |
 | `src_addr` | Short address của **chặng cuối** (node vừa gửi trực tiếp tới GW, thường là N), không phải node nguồn. |
 | `relay_cnt`, `hop` | Lấy từ bit 6–7 của `flags`; `hop = relay_cnt + 1`. |
+| `vbat` | Luôn là `0` (chưa đo pin). |
+| `rssi`, `lqi` | RSSI (dBm) và LQI của **chặng cuối** (frame từ `src_addr` tới GW). RSSI lấy từ header ZCL, LQI từ APS indication; `lqi = 0` nếu không lấy được. |
 | `dup` | 1 nếu `seq` trùng với packet liền trước của cùng node. |
 
 **JSON `node_status`**:
@@ -299,7 +316,7 @@ Việc relay này diễn ra ở **tầng ứng dụng**. Bên dưới, mỗi l�
 
 Cột của CSV và bảng `telemetry`:
 `pc_time, pc_epoch, scenario, node_id, name, seq, ts, temp, sensor_ok, sensor_error_code, sensor_error, vbat, flags, src_addr, relay_cnt, hop, rtt_ms, rssi, lqi, dup`.
-Gateway hiện **không gửi** `rtt_ms`, `rssi`, `lqi`, nên ba cột này luôn trống.
+Gateway gửi `rssi` và `lqi` của chặng cuối nên hai cột này đã có số. Cột `rtt_ms` luôn trống, vì RTT chỉ được in ở log của node nguồn (`RTT_CSV`, xem mục 6.6), không gửi lên gateway. `vbat = 0` được ghi bình thường như một số.
 
 ### 3.4 Vai trò của từng file
 
@@ -309,12 +326,12 @@ Các component này được cả gateway và node dùng chung. Nhờ vậy, nh�
 
 | File | Mục đích (vì sao cần nó) | Tác dụng (nó làm gì) | Ai dùng |
 |---|---|---|---|
-| `wsn_protocol/include/wsn_protocol.h`, `wsn_protocol.c` | Là **"hợp đồng" chung** giữa node, router và gateway. Mọi bên phải hiểu 12 byte theo cùng một cách, nếu không gateway sẽ giải mã sai. | Định nghĩa struct `wsn_pkt_t` 12 byte, kênh 25, cluster `0xFC01`, endpoint 1 và ý nghĩa từng bit `flags`. `wsn_pkt_make()` đóng gói một số đo; `wsn_pkt_inc_relay()` tăng bộ đếm relay. | Node, router, gateway |
-| `wsn_topology/include/wsn_topology.h`, `wsn_topology.c` | **Bản đồ mạng duy nhất.** Thay vì mỗi firmware tự ghi cứng "ai là cha của ai", mọi nơi tra cùng một bảng. | Bảng `s_topo` gồm ID, cha, tầng, vai trò, tên và ngưỡng nhiệt. Các hàm tra cứu: `wsn_topo_get()` lấy thông tin node, `wsn_topo_has_children()` hỏi node có phải Router không, `wsn_topo_is_descendant()` hỏi node X có thuộc nhánh của mình không. | Node (biết mình là ai), relay (lọc packet), gateway (tên node, danh sách cần giám sát) |
+| `wsn_protocol/include/wsn_protocol.h`, `wsn_protocol.c` | Là **"hợp đồng" chung** giữa node, router và gateway. Mọi bên phải hiểu 12 byte theo cùng một cách, nếu không gateway sẽ giải mã sai. | Định nghĩa struct `wsn_pkt_t` 12 byte (DATA, `WSN_CMD_DATA = 0x00`), `wsn_ack_t` 3 byte (APP_ACK, `WSN_CMD_ACK = 0x01`), kênh 25, cluster `0xFC01`, endpoint 1 và ý nghĩa từng bit `flags`. `wsn_pkt_make()` đóng gói một số đo; `wsn_pkt_inc_relay()` tăng bộ đếm relay. | Node, router, gateway |
+| `wsn_topology/include/wsn_topology.h`, `wsn_topology.c` | **Bản đồ mạng duy nhất.** Thay vì mỗi firmware tự ghi cứng "ai là cha của ai", mọi nơi tra cùng một bảng. | Bảng `s_topo` gồm ID, cha, tầng, vai trò, tên, ngưỡng nhiệt và chu kỳ `period_s`. Các hàm tra cứu: `wsn_topo_get()` lấy thông tin node, `wsn_topo_has_children()` hỏi node có phải Router không, `wsn_topo_is_descendant()` hỏi node X có thuộc nhánh của mình không, `wsn_topo_next_hop_down()` hỏi con nào dẫn xuống node X. | Node (biết mình là ai, chu kỳ), relay (lọc packet, chuyển ACK xuống), gateway (tên node, danh sách và timeout giám sát) |
 | `wsn_sensor/include/wsn_sensor.h`, `wsn_sensor.c` | **Tách phần cứng ra khỏi logic.** `main.c` chỉ cần gọi "đọc nhiệt độ", không phải biết chi tiết giao thức xung của DHT11. Đổi sang cảm biến khác chỉ cần sửa file này. | Driver DHT11 bit-bang: gửi start, đo độ dài xung, ghép 40 bit, kiểm tra checksum, thử lại 3 lần. Phân loại lỗi thành 4 mã (`NO_RESPONSE`, `BUS_LOW`, `TIMING`, `CHECKSUM`) để biết hỏng ở đâu. | Node |
-| `wsn_alarm/include/wsn_alarm.h`, `wsn_alarm.c` | **Chống cảnh báo nhấp nháy.** DHT11 dao động ±1 °C quanh ngưỡng. Không có hysteresis thì cờ ALARM sẽ bật/tắt liên tục. | Bật cảnh báo khi nhiệt độ ra ngoài `[low, high]`; chỉ tắt khi nhiệt độ quay lại bên trong `[low+1, high−1]`. | Node |
-| `wsn_zb/include/wsn_zb.h`, `wsn_zb.c` | **Giấu sự phức tạp của Zigbee.** Stack ESP Zigbee cần rất nhiều bước cài đặt. File này gói tất cả lại thành 4 hàm đơn giản: start, gửi, nhận, hỏi trạng thái. | Khởi tạo NVS và radio. Tạo endpoint và cluster. Coordinator **tạo mạng**, Router/ED **quét và gia nhập**; nếu thất bại thì thử lại. Mở permit-join cho node con. `wsn_zb_send()` gửi 12 byte tới một short address. Khi nhận được, gọi callback `on_rx`. Kiểm tra vai trò khai báo trong code có khớp với cấu hình build (ZED/ZCZR) không. | Node, router, gateway |
-| `wsn_relay/include/wsn_relay.h`, `wsn_relay.c` | **Biến Router thành trạm trung chuyển** để node xa vẫn đưa được dữ liệu về GW, đồng thời đếm được số hop. | Lọc packet không thuộc nhánh, loại packet trùng, xếp hàng đợi, tăng `relay_cnt`, gửi lên cha. Đếm `rx`/`fwd`/`dup`/`rej`/`drop` để chẩn đoán. | Chỉ node có con (N, N1, N2) |
+| `wsn_alarm/include/wsn_alarm.h`, `wsn_alarm.c` | **Chống cảnh báo nhấp nháy.** DHT11 dao động ±1 °C quanh ngưỡng. Không có hysteresis thì cờ ALARM sẽ bật/tắt liên tục. | Bật cảnh báo khi nhiệt độ ra ngoài `[low, high]` **2 lần đo liên tiếp** (`WSN_ALARM_CONFIRM_COUNT`); chỉ tắt khi nhiệt độ quay lại bên trong `[low+1, high−1]`. | Node |
+| `wsn_zb/include/wsn_zb.h`, `wsn_zb.c` | **Giấu sự phức tạp của Zigbee.** Stack ESP Zigbee cần rất nhiều bước cài đặt. File này gói tất cả lại thành vài hàm đơn giản: start, gửi, xếp hàng gửi, nhận, hỏi trạng thái. | Khởi tạo NVS và radio. Tạo endpoint và cluster (client + server cho mọi vai trò). ED bật rx-on-when-idle. Coordinator **tạo mạng**, Router/ED **quét và gia nhập**; nếu thất bại thì thử lại. Mở permit-join cho node con. `wsn_zb_send()` gửi DATA hoặc ACK tới một short address; `wsn_zb_post()` đưa vào hàng đợi gửi chung cho task `wsn_zb_tx`. Khi nhận được, kiểm tra kích thước theo mã lệnh, gắn RSSI/LQI rồi gọi callback `on_rx`. Kiểm tra vai trò khai báo trong code có khớp với cấu hình build (ZED/ZCZR) không. | Node, router, gateway |
+| `wsn_relay/include/wsn_relay.h`, `wsn_relay.c` | **Biến Router thành trạm trung chuyển** để node xa vẫn đưa được dữ liệu về GW, đồng thời đếm được số hop. | DATA: lọc packet không thuộc nhánh, học địa chỉ con, loại packet trùng, tăng `relay_cnt`, xếp vào hàng đợi gửi chung lên cha. APP_ACK: chuyển xuống con dẫn tới node nguồn. Đếm `rx`/`fwd`/`dup`/`rej`/`drop` để chẩn đoán. | Chỉ node có con (N, N1, N2) |
 | `*/CMakeLists.txt` của mỗi component | Khai báo component cho hệ thống build ESP-IDF. | Liệt kê file nguồn, thư mục include và các component phụ thuộc. | Hệ thống build |
 | `wsn_zb/idf_component.yml` | Khai báo thư viện cần tải. | Yêu cầu `esp-zigbee-lib` và `esp-zboss-lib` ~1.6.0. | Component Manager |
 
@@ -322,7 +339,7 @@ Các component này được cả gateway và node dùng chung. Nhờ vậy, nh�
 
 | File | Mục đích | Tác dụng |
 |---|---|---|
-| `main/main.c` | **Cầu nối giữa mạng Zigbee và máy tính.** Đây là nơi duy nhất mọi dữ liệu đổ về. | `on_rx()` giải mã 12 byte và in JSON `telemetry`. `node_watchdog_task()` phát hiện node mất tín hiệu và in `node_status`. Một mutex giữ cho các dòng JSON không bị chen lẫn. |
+| `main/main.c` | **Cầu nối giữa mạng Zigbee và máy tính.** Đây là nơi duy nhất mọi dữ liệu đổ về. | `on_rx()` giải mã 12 byte, trả APP_ACK và in JSON `telemetry` (có `rssi`, `lqi`). `node_watchdog_task()` phát hiện node mất tín hiệu và in `node_status`. Một mutex giữ cho các dòng JSON không bị chen lẫn. |
 | `sdkconfig.defaults` | Cấu hình build cố định cho gateway. | Chip esp32c6, bật Zigbee vai trò ZCZR, radio native, dùng bảng partition tùy chỉnh. |
 | `partitions.csv` | Stack Zigbee **bắt buộc** có vùng flash riêng để lưu thông tin mạng. | Thêm hai phân vùng `zb_storage` (16K) và `zb_fct` (1K) bên cạnh `nvs` và `factory`. |
 | `CMakeLists.txt` | Gắn project với thư mục component dùng chung. | `EXTRA_COMPONENT_DIRS = ../../components`. |
@@ -332,10 +349,10 @@ Các component này được cả gateway và node dùng chung. Nhờ vậy, nh�
 
 | File | Mục đích | Tác dụng |
 |---|---|---|
-| `main/main.c` | **Một firmware chung cho cả 5 node.** Không phải duy trì 5 bản code riêng. | Đọc ID node từ cấu hình, tự suy ra vai trò và cha. Nếu node có con thì bật relay. Chạy vòng lặp đo → cảnh báo → đóng gói → gửi. |
-| `main/Kconfig.projbuild` | Tạo các **tham số cấu hình** để mỗi node khác nhau mà không phải sửa code. | Định nghĩa `WSN_NODE_ID`, `WSN_PARENT_ADDR`, `WSN_DHT_GPIO`, `WSN_PERIOD_S` cùng giá trị mặc định. |
+| `main/main.c` | **Một firmware chung cho cả 5 node.** Không phải duy trì 5 bản code riêng. | Đọc ID node từ cấu hình, tự suy ra vai trò và cha. Nếu node có con thì bật relay. Chạy vòng lặp đo → cảnh báo → đóng gói → gửi → chờ APP_ACK, in `RTT_CSV`. End Device có thể chạy chế độ deep sleep. |
+| `main/Kconfig.projbuild` | Tạo các **tham số cấu hình** để mỗi node khác nhau mà không phải sửa code. | Định nghĩa `WSN_NODE_ID`, `WSN_PARENT_ADDR`, `WSN_DHT_GPIO`, `WSN_DEEP_SLEEP` (chỉ hiện khi build End Device) cùng giá trị mặc định. Chu kỳ gửi **không** nằm ở đây mà ở cột `period_s` của `wsn_topology.c`. |
 | `cfg/n.defaults` … `cfg/n2_1.defaults` | Phần **"căn cước"** của từng board. | Gán ID và short address của cha cho từng node. |
-| `cfg/role_router.defaults`, `cfg/role_ed.defaults` | Thư viện Zigbee cho Router và cho End Device là **hai bản build khác nhau**. | Chọn `CONFIG_ZB_ZCZR` hoặc `CONFIG_ZB_ZED`. |
+| `cfg/role_router.defaults`, `cfg/role_ed.defaults` | Thư viện Zigbee cho Router và cho End Device là **hai bản build khác nhau**. | Chọn `CONFIG_ZB_ZCZR` hoặc `CONFIG_ZB_ZED`. `role_ed.defaults` còn chứa dòng bật/tắt deep sleep (mặc định tắt). |
 | `sdkconfig.defaults` | Cấu hình chung cho mọi node. | Chip esp32c6, bật Zigbee, radio native, bảng partition tùy chỉnh. |
 | `partitions.csv` | Giống gateway. | Có `zb_storage` và `zb_fct`; vùng app 1200K. |
 
@@ -367,7 +384,7 @@ Toàn bộ vòng đời của hệ thống chia làm 5 giai đoạn. Ký hiệu 
         ▼
  GIAI ĐOẠN C ─ NODE KHỞI ĐỘNG VÀ GIA NHẬP (lần lượt N → N1/N2 → N1.1/N2.1)
    app_main() ──► tra topology, kiểm tra địa chỉ cha
-        ◆ có node con? ── có ──► wsn_relay_start() (tạo hàng đợi + task relay)
+        ◆ có node con? ── có ──► wsn_relay_start() (xóa bảng địa chỉ con)
         ▼
    wsn_sensor_init() ──► wsn_zb_start(ROUTER | END_DEVICE)
         ◆ chưa có mạng trong flash? ── STEERING: quét kênh 25, gia nhập
@@ -378,15 +395,17 @@ Toàn bộ vòng đời của hệ thống chia làm 5 giai đoạn. Ký hiệu 
         │
         ▼
  GIAI ĐOẠN D ─ HOẠT ĐỘNG ỔN ĐỊNH (lặp vô hạn)
-   ┌─ mỗi node, mỗi 5 s: đọc DHT11 → cảnh báo → đóng gói 12 byte → gửi cho cha
-   ├─ mỗi Router: nhận packet con → lọc → hàng đợi → relay_cnt++ → gửi cho cha
-   ├─ gateway: nhận packet → in JSON telemetry (online nếu node mới xuất hiện)
+   ┌─ mỗi node, mỗi period_s: đọc DHT11 → cảnh báo → đóng gói 12 byte → gửi cho cha
+   │                          → chờ APP_ACK ≤ 2 s → in RTT_CSV
+   ├─ mỗi Router: nhận DATA con → lọc, học địa chỉ con → relay_cnt++ → hàng đợi → gửi cho cha
+   │              nhận APP_ACK → tìm con dẫn tới node nguồn → hàng đợi → gửi xuống
+   ├─ gateway: nhận DATA → APP_ACK về chặng vừa gửi → in JSON telemetry (online nếu node mới xuất hiện)
    └─ wsn_node.py: đọc JSON → CSV/SQLite → cập nhật thống kê PDR
         │
         ▼
  GIAI ĐOẠN E ─ SỰ CỐ VÀ PHỤC HỒI
    node mất nguồn / mất sóng / relay chết
-        ──► gateway không nhận packet quá 20 s ──► JSON node_status "offline"
+        ──► gateway không nhận packet quá 3 × period_s + 5 s (20 s) ──► JSON node_status "offline"
         ──► logger: tăng số lần offline, bắt đầu tính thời gian offline
    node gửi lại được ──► gateway in "online" ──► logger cộng dồn thời gian offline
    node nhận ZDO LEAVE ──► quét gia nhập lại sau 1 s
@@ -455,19 +474,22 @@ dht11_read_once(&out)
   out.hum = b0 + b1×0,1 ; out.temp = b2 + b3×0,1 ──► return OK
 ```
 
-#### 3.6.2 `wsn_alarm`: cảnh báo có hysteresis
+#### 3.6.2 `wsn_alarm`: cảnh báo xác nhận 2 lần, tắt có hysteresis
 
 ```text
-wsn_alarm_init(low, high, hyst=1)   ──► active = false
+wsn_alarm_init(low, high, hyst=1)   ──► active = false, exceed_count = 0
 
 wsn_alarm_update(temp)
   ◆ active == false ?
-  │   └─ ◆ temp < low  HOẶC  temp > high ──► active = true      (BẬT)
+  │   ├─ ◆ temp < low  HOẶC  temp > high ──► exceed_count++
+  │   │      ◆ exceed_count ≥ 2 ──► active = true                (BẬT)
+  │   └─ ngược lại ──► exceed_count = 0
   └─ active == true ?
-      └─ ◆ low+hyst ≤ temp ≤ high−hyst ──► active = false       (TẮT)
+      └─ ◆ low+hyst ≤ temp ≤ high−hyst ──► active = false, exceed_count = 0   (TẮT)
   return active
 
-Ví dụ N (18–30 °C): 31 °C → BẬT ; 30 °C → vẫn BẬT ; 29 °C → TẮT
+Ví dụ N (18–30 °C): 31 °C → chưa bật ; 31 °C lần nữa → BẬT ; 30 °C → vẫn BẬT ; 29 °C → TẮT
+                    31 °C → 25 °C → 31 °C → chưa bật (không liên tiếp)
 ```
 
 #### 3.6.3 `wsn_protocol`: đóng gói packet
@@ -507,9 +529,10 @@ wsn_zb_start(cfg)
 
 zb_task
   esp_zb_init(role: ED có timeout 64 phút, keep-alive 3 s; ZC/ZR tối đa 10 con)
+  ◆ End Device ──► esp_zb_set_rx_on_when_idle(true)   (nhận APP_ACK ngay, không chờ poll)
   tạo endpoint 1: Basic cluster + custom 0xFC01
-       (client: để gửi ; server: chỉ ZC/ZR, để nhận từ con)
-  đăng ký endpoint, action handler, chọn kênh 25
+       (client: để gửi ; server: mọi vai trò, để nhận — ED cần server để nhận APP_ACK)
+  đăng ký endpoint, action handler, APS indication handler (lấy LQI), chọn kênh 25
   esp_zb_start ──► esp_zb_stack_main_loop()  ↺ mãi mãi
 
 esp_zb_app_signal_handler (máy trạng thái gia nhập mạng)
@@ -531,16 +554,25 @@ on_network_ready(lý do)
   s_joined = true ; log PAN + short address
   ◆ không phải End Device ──► open_join_window: permit-join 180 s, ↺ hẹn mở lại sau 150 s
 
-wsn_zb_send(dst, pkt)                       (gọi từ task ứng dụng, không gọi từ callback)
-  tạo yêu cầu ZCL (ep 1 → ep 1, cluster 0xFC01, cmd 0x00, payload 12 byte)
+wsn_zb_send(dst, cmd, data, len)            (gọi từ task ứng dụng, không gọi từ callback)
+  tạo yêu cầu ZCL (ep 1 → ep 1, cluster 0xFC01, cmd 0x00 DATA / 0x01 ACK, payload len byte)
   lock stack ──► esp_zb_zcl_custom_cluster_cmd_req ──► unlock ──► return TSN
 
-Nhận: stack ──► zb_action_handler
+wsn_zb_post(dst, cmd, data, len)            (gọi được trong callback của stack)
+  ◆ len > 12 HOẶC hàng đợi 16 phần tử đầy ──► return false
+  chép vào hàng đợi gửi chung ──► return true
+tx_task "wsn_zb_tx"  ↺ mãi mãi
+  chờ bản tin ──◆ chưa vào mạng ──► log TX_DROP, bỏ
+             └─► wsn_zb_send(dst, cmd, data, len)
+
+Nhận: stack ──► aps_indication_cb (cluster 0xFC01: nhớ src + LQI, return false)
+      stack ──► zb_action_handler
   ◆ là CUSTOM_CLUSTER_REQ ──► handle_custom_cmd
        ◆ status lỗi                    ──► bỏ
        ◆ sai endpoint / cluster        ──► bỏ (không phải của WSN)
-       ◆ payload < 12 byte             ──► log REJECT, bỏ
-       ◆ có on_rx ──► memcpy 12 byte ──► on_rx(pkt, src_short)
+       ◆ cmd lạ HOẶC payload ngắn (DATA < 12, ACK < 3) ──► log REJECT, bỏ
+       ◆ có on_rx ──► rx = {cmd, src_short, rssi (header ZCL), lqi (khớp src thì lấy, không thì 0)}
+                     chép payload vào rx.pkt / rx.ack ──► on_rx(&rx)
 
 wsn_zb_is_joined()
   ◆ s_joined == false ──► false
@@ -551,26 +583,30 @@ wsn_zb_is_joined()
 
 ```text
 wsn_relay_start(self, parent_short)         (main.c gọi TRƯỚC wsn_zb_start)
-  lưu self, parent ──► tạo hàng đợi 8 phần tử ──◆ lỗi ──► abort()
-  tạo task forward_task (ưu tiên 4)
+  lưu self, parent ──► s_child_short[*] = 0xFFFF (chưa biết) ──► s_started = true
 
-wsn_relay_on_rx(pkt, src)                   (chạy trong callback của stack Zigbee)
-  ◆ chưa có hàng đợi ──► return
+wsn_relay_on_rx(rx)                         (chạy trong callback của stack Zigbee)
+  ◆ chưa start ──► return
+  ◆ cmd = DATA ──► relay_data(pkt, src, rssi, lqi)
+  ◆ cmd = ACK  ──► relay_ack(ack)
+
+relay_data(pkt, src, rssi, lqi)
   ◆ node_id không có trong bảng HOẶC không phải con cháu ──► rej++, log REJECT, return
-  rx++, log RX
+  con = wsn_topo_next_hop_down(self, node_id) ; ◆ địa chỉ con khác src ──► lưu src, log ROUTE
+  rx++, log RX (kèm rssi, lqi)
   ◆ is_duplicate(node, seq) ──► dup++, log DUP, return
-  ◆ hàng đợi đầy ──► drop++, log DROP
-  ngược lại ──► đã vào hàng đợi
+  sao chép packet ──► wsn_pkt_inc_relay
+  ◆ wsn_zb_post(parent, DATA) thất bại ──► drop++, log DROP
+  ngược lại ──► fwd++, log FORWARD (kèm rx/fwd/dup/rej/drop)
+
+relay_ack(ack)
+  con = wsn_topo_next_hop_down(self, ack.node_id)
+  ◆ không có con HOẶC chưa biết địa chỉ con ──► log ACK_DROP
+  ◆ wsn_zb_post(địa chỉ con, ACK) thất bại ──► log ACK_DROP
 
 is_duplicate(node, seq)
   ↺ 16 ô nhớ của node: ◆ cùng seq VÀ cách đây < 60 s ──► true
   ghi (seq, thời điểm hiện tại) vào ô head ; head = (head+1) % 16 ──► false
-
-forward_task  ↺ mãi mãi
-  chờ packet trong hàng đợi (block)
-  ◆ chưa ở trong mạng ──► drop++, log DROP, quay lại chờ
-  sao chép packet ──► wsn_pkt_inc_relay ──► wsn_zb_send(parent)
-  fwd++ ──► log FORWARD (kèm rx/fwd/dup/rej/drop)
 ```
 
 #### 3.6.7 `firmware/node/main/main.c`: vòng lặp node
@@ -582,18 +618,30 @@ app_main()
   ◆ cha là GW ──► parent = 0x0000
   └─ cha khác ──► parent = CONFIG_WSN_PARENT_ADDR
                   ◆ parent == 0x0000 ──► log "chua dien dia chi", return
-  log "Nut X (id), cha Y = 0x...."
-  ◆ có node con ──► wsn_relay_start(), on_rx = wsn_relay_on_rx
-  wsn_sensor_init(GPIO) ──► wsn_zb_start()
+  log "Nut X (id), cha Y = 0x...., chu ky T s"
+  tạo hàng đợi ACK (4 phần tử)
+  ◆ có node con ──► wsn_relay_start()
+  on_rx = on_rx của main.c ; wsn_sensor_init(GPIO) ──► wsn_zb_start()
+  ◆ CONFIG_WSN_DEEP_SLEEP ──► deep_sleep_cycle() (không trở về, xem mục 6.5)
   chờ 6 s ──► wsn_sensor_probe()
   wsn_alarm_init(low, high, 1 °C) ; seq = 0
   ↺ mãi mãi:
-     chờ CONFIG_WSN_PERIOD_S giây
+     vTaskDelayUntil(period_s)
      ◆ chưa vào mạng ──► bỏ qua vòng này (seq không tăng)
-     st = wsn_sensor_read(&s)
-     ◆ st == OK ──► wsn_alarm_update(temp)
-     wsn_pkt_make(id, seq++, uptime_ms, 3300, st, temp, alarm)
-     wsn_zb_send(parent) ──► log SEND
+     measure_send(parent, seq++, uptime_ms, &alarm)
+
+on_rx(rx)                                   (callback từ wsn_zb)
+  ◆ ACK VÀ ack.node_id == mình ──► đẩy {seq, thời điểm nhận} vào hàng đợi ACK
+  ◆ còn lại VÀ là Router ──► wsn_relay_on_rx(rx)
+
+measure_send(parent, seq, ts, alarm)
+  st = wsn_sensor_read(&s) ; ◆ st == OK ──► wsn_alarm_update(temp)
+  wsn_pkt_make(id, seq, ts, 0, st, temp, alarm)
+  xóa hàng đợi ACK ; t0 = esp_timer_get_time()
+  wsn_zb_send(parent, DATA) ──► log SEND
+  wait_ack_print_rtt(seq, t0)
+     ↺ đến khi quá t0 + 2 s: lấy ACK trong hàng đợi ──◆ đúng seq ──► rtt = (t_nhận − t0) / 1000
+     printf "RTT_CSV,<tên>,<seq>,<rtt_ms hoặc -1>"
 ```
 
 #### 3.6.8 `firmware/gateway_coordinator/main/main.c`: gateway
@@ -604,18 +652,20 @@ app_main()
   s_last_seq[*] = -1 ; ghi thời điểm khởi động
   wsn_zb_start(COORDINATOR, on_rx) ──► tạo node_watchdog_task (ưu tiên 3)
 
-on_rx(pkt, src)                             (callback từ wsn_zb)
+on_rx(rx)                                   (callback từ wsn_zb)
+  ◆ không phải DATA ──► bỏ
   ◆ node_id lạ HOẶC là GW ──► log, bỏ
+  wsn_zb_post(src, ACK {node_id, seq}) ──◆ hàng đợi đầy ──► log ACK_DROP   (cả gói trùng)
   dup = (seq == seq trước của node) ; lưu seq
   [critical] became_online = (state ≠ ONLINE) ; state = ONLINE ; last_seen = now
   ◆ became_online ──► emit_node_status(online, "packet_received")
   giải mã flags: lỗi cảm biến? mã lỗi? relay_cnt?
   ◆ lỗi cảm biến ──► temp = null, log SENSOR_ERROR
-  [mutex] printf JSON telemetry ──► fflush
+  [mutex] printf JSON telemetry (kèm rssi, lqi của chặng cuối) ──► fflush
 
 node_watchdog_task  ↺ mỗi 1 s, với từng node (bỏ GW):
   [critical]
-  ◆ ONLINE VÀ (now − last_seen) ≥ 20 s ──► reason = "data_timeout"
+  ◆ ONLINE VÀ (now − last_seen) ≥ 3 × period_s + 5 s ──► reason = "data_timeout"
   ◆ UNKNOWN VÀ (now − lúc khởi động) ≥ 60 s ──► reason = "startup_no_data"
   ◆ có reason ──► state = OFFLINE
   ◆ có reason ──► emit_node_status(offline, reason, age)
@@ -697,13 +747,15 @@ quay về thư mục ban đầu
 | ID node | theo bảng mục 2 | `CONFIG_WSN_NODE_ID` – `cfg/<node>.defaults` |
 | Địa chỉ cha | short address | `CONFIG_WSN_PARENT_ADDR` – `cfg/<node>.defaults` |
 | Chân DATA DHT11 | GPIO 4 | `CONFIG_WSN_DHT_GPIO` – `Kconfig.projbuild` |
-| Chu kỳ gửi | 5 s | `CONFIG_WSN_PERIOD_S` – `Kconfig.projbuild` |
-| Chu kỳ dùng để tính timeout ở gateway | 5 s | `NODE_PERIOD_S` – `gateway_coordinator/main/main.c` (**phải khớp tay** với `CONFIG_WSN_PERIOD_S`) |
-| Timeout offline / grace lúc khởi động | 20 s / 60 s | `gateway_coordinator/main/main.c` |
-| Hysteresis cảnh báo | 1 °C | `ALARM_HYST_C` – `node/main/main.c` |
+| Chu kỳ gửi | 5 s mỗi node | cột `period_s` – `wsn_topology.c` (node và gateway cùng đọc) |
+| Timeout offline / grace lúc khởi động | 3 × `period_s` + 5 s (20 s) / 60 s | `NODE_OFFLINE_TIMEOUT_MS(period_s)`, `NODE_STARTUP_GRACE_MS` – `gateway_coordinator/main/main.c` |
+| Cảnh báo: số lần vượt liên tiếp / hysteresis | 2 lần / 1 °C | `WSN_ALARM_CONFIRM_COUNT` – `wsn_alarm.h`; `ALARM_HYST_C` – `node/main/main.c` |
 | Ngưỡng nhiệt từng node | xem mục 2 | `wsn_topology.c` |
-| vbat | cố định 3300 mV | `VBAT_FIXED_MV` – `node/main/main.c` |
-| Hàng đợi relay / bộ nhớ chống trùng / cửa sổ chống trùng | 8 / 16 seq / 60 s | `wsn_relay.c` |
+| vbat | 0 (chưa đo) | `VBAT_NOT_MEASURED` – `node/main/main.c` |
+| Thời gian chờ APP_ACK | 2 s | `ACK_WAIT_MS` – `node/main/main.c` |
+| Hàng đợi gửi chung / hàng đợi ACK ở node | 16 / 4 phần tử | `TX_QUEUE_LEN` – `wsn_zb.c`; `node/main/main.c` |
+| Bộ nhớ chống trùng / cửa sổ chống trùng | 16 seq / 60 s | `wsn_relay.c` |
+| Deep sleep (chỉ End Device) | tắt | `CONFIG_WSN_DEEP_SLEEP` – `cfg/role_ed.defaults`; chờ vào mạng tối đa 15 s (`JOIN_WAIT_S` – `node/main/main.c`) |
 | Cửa sổ permit-join | mở 180 s, mở lại mỗi 150 s | `wsn_zb.c` (chỉ Coordinator/Router) |
 | `max_children` (ZC/ZR) | 10 | `wsn_zb.c` |
 | ED timeout / keep-alive | 64 phút / 3000 ms | `wsn_zb.c` |
@@ -786,7 +838,9 @@ Script lần lượt làm các việc sau:
 3. **Xóa `build/<node>/sdkconfig` trước mỗi lần build**, để thay đổi trong các file `.defaults` luôn được áp dụng. Vì vậy mọi chỉnh sửa qua `menuconfig` sẽ mất ở lần build sau. Muốn giữ cấu hình thì sửa trong `.defaults`.
 4. Nếu có `-Port`, chạy tiếp `idf.py ... -p <Port> flash monitor`.
 
-Muốn đổi chu kỳ gửi hoặc chân GPIO cho một node, thêm `CONFIG_WSN_PERIOD_S=<s>` hoặc `CONFIG_WSN_DHT_GPIO=<n>` vào `cfg/<node>.defaults`. Muốn đổi cho tất cả node thì thêm vào `firmware/node/sdkconfig.defaults`.
+Muốn đổi chân GPIO cho một node, thêm `CONFIG_WSN_DHT_GPIO=<n>` vào `cfg/<node>.defaults`. Muốn đổi cho tất cả node thì thêm vào `firmware/node/sdkconfig.defaults`.
+
+Muốn đổi **chu kỳ gửi**, sửa cột `period_s` của node đó trong `components/wsn_topology/wsn_topology.c`, rồi build và nạp lại **cả node đó lẫn gateway** (gateway dùng cùng giá trị để tính timeout offline). Chu kỳ phải lớn hơn thời gian một vòng: đọc DHT11 (tới ~3,4 s khi lỗi) + chờ ACK (tới 2 s).
 
 ### 6.3 Log cần để ý trên node
 
@@ -798,7 +852,12 @@ Muốn đổi chu kỳ gửi hoặc chân GPIO cho một node, thêm `CONFIG_WSN
 | `Thiet bi moi, tim mang Zigbee tren kenh 25...` / `Chua thay mang, quet lai sau 2 s...` | Node đang quét tìm mạng. |
 | `Da gia nhap mang. PAN ID ..., Short Addr ...` / `Khoi dong lai, da co mang` | Node đã vào mạng. Ghi lại short address để điền cho các node con. |
 | `SEND N1 -> N | seq=.., temp=.., flags=0x.., tsn=..` | Node đã gửi packet. |
-| `RX` / `FORWARD` / `DUP` / `REJECT` / `DROP` (tag `WSN_RELAY`) | Hoạt động relay của Router. |
+| `RTT_CSV,N1,<seq>,<rtt_ms>` | RTT của packet vừa gửi (ms); `-1` nếu 2 s không có APP_ACK. Dòng in bằng `printf`, không có tiền tố log. |
+| `RX ... rssi=.., lqi=..` / `FORWARD` / `DUP` / `REJECT` / `DROP` (tag `WSN_RELAY`) | Hoạt động relay DATA của Router, kèm RSSI/LQI của chặng vừa nhận. |
+| `ROUTE \| N1.1 = 0x....` | Router vừa học (hoặc đổi) địa chỉ của node con, dùng để chuyển APP_ACK xuống. |
+| `ACK_DROP` (tag `WSN_RELAY` hoặc `GW_COORD`) | Không chuyển được APP_ACK: chưa biết địa chỉ con hoặc hàng đợi gửi đầy. |
+| `TX_DROP \| cmd=..` (tag `WSN_ZB`) | Bản tin trong hàng đợi gửi bị bỏ vì node chưa ở trong mạng. |
+| `Deep sleep .. ms (thuc .. ms), seq ke tiep=..` | End Device bật deep sleep sắp ngủ. |
 | `[SENSOR] ...`, `DHT11 KHONG PHAN HOI`, `Sai checksum` | Lỗi cảm biến. |
 
 ### 6.4 Thứ tự khởi động mạng
@@ -810,6 +869,47 @@ Muốn đổi chu kỳ gửi hoặc chân GPIO cho một node, thêm `CONFIG_WSN
 5. Kiểm tra gateway in JSON `telemetry` cho tất cả node. Logger chỉ cần nối với gateway, không cần nối serial tới các node.
 
 Thông tin mạng được lưu trong flash (`zb_storage`). Nếu xóa flash hoặc factory reset gateway, phải lặp lại từ bước 2.
+
+### 6.5 Deep sleep cho End Device (N1.1, N2.1)
+
+Mặc định **tắt**: End Device chạy y như Router (luôn thức, vòng lặp `vTaskDelayUntil`). Router và gateway không bao giờ ngủ (`CONFIG_WSN_DEEP_SLEEP` có `depends on ZB_ZED`, nên chỉ xuất hiện khi build End Device).
+
+Để bật, sửa dòng cuối của `firmware/node/cfg/role_ed.defaults`:
+
+```text
+CONFIG_ZB_ZED=y
+CONFIG_WSN_DEEP_SLEEP=y
+```
+
+rồi build và nạp lại `n1_1`, `n2_1` bằng `tools/build_node.ps1` (script luôn xóa `sdkconfig` cũ nên dòng mới được áp dụng). Khi bật, mỗi chu kỳ `deep_sleep_cycle()` làm:
+
+1. Thức dậy (timer). Nếu là khởi động nguội (cắm điện, reset) thì xóa trạng thái RTC và chờ 2 s cho DHT11.
+2. Chờ vào lại mạng, tối đa 15 s (`JOIN_WAIT_S`). Quá hạn thì bỏ lần đo này.
+3. `measure_send()`: đo, gửi DATA, chờ APP_ACK tối đa 2 s, in `RTT_CSV`.
+4. Ngủ phần còn lại của chu kỳ: `period_s − thời gian đã thức` (ít nhất 1 s).
+
+`seq`, `ts` (cộng dồn thời gian thức + ngủ) và trạng thái ALARM (kể cả số lần vượt ngưỡng liên tiếp) được giữ trong RTC memory (`RTC_DATA_ATTR rtc_state_t s_rtc`), nên logger không coi mỗi lần thức là node reset.
+
+### 6.6 Lấy log RTT
+
+RTT chỉ được in ở node nguồn, mỗi packet một dòng:
+
+```text
+RTT_CSV,N1.1,42,87
+RTT_CSV,N1.1,43,-1
+```
+
+Các cột: tên node, `seq`, RTT (ms) đo bằng `esp_timer` từ lúc gửi DATA tới lúc nhận APP_ACK đúng `seq`; `-1` là quá 2 s không có ACK.
+
+Cách lấy file CSV:
+
+1. Mở monitor của node (ví dụ `idf.py -B build/n1_1 -p COM10 monitor` trong `firmware/node`).
+2. Nhấn **Ctrl+T rồi Ctrl+L** để monitor bắt đầu ghi toàn bộ log ra file (monitor in tên file). Nhấn lại để dừng ghi.
+3. Lọc các dòng RTT trong PowerShell:
+
+```powershell
+Select-String -Path <file_log> -Pattern '^RTT_CSV,' | ForEach-Object { $_.Line } | Set-Content rtt_n1_1.csv
+```
 
 ---
 
@@ -880,10 +980,12 @@ Nếu `0 < tx < 100`, cột `ghi_chu` có thêm "mau duoi 100 goi".
 |---|---|
 | Cây mạng, ID, vai trò, ngưỡng nhiệt | `wsn_topology.c` (bảng `s_topo`) và `wsn_topology.h`. Đồng bộ thêm `NODES`/`TOPO_HOP` trong `wsn_node.py`, danh sách `ValidateSet` cùng quy tắc chọn vai trò trong `build_node.ps1`, và các file `cfg/*.defaults`. |
 | Kênh, cluster, định dạng packet, flags | `wsn_protocol.h` (phải build lại **cả** gateway và mọi node). |
-| Chu kỳ gửi | `CONFIG_WSN_PERIOD_S` trong `.defaults`, **đồng thời** `NODE_PERIOD_S` trong `gateway_coordinator/main/main.c`. |
+| Chu kỳ gửi | Cột `period_s` trong `wsn_topology.c`; nạp lại **cả node lẫn gateway**. |
+| Deep sleep End Device | `CONFIG_WSN_DEEP_SLEEP` trong `cfg/role_ed.defaults` (mục 6.5). |
+| Thời gian chờ APP_ACK | `ACK_WAIT_MS` – `node/main/main.c`. |
 | Chân DHT11 | `CONFIG_WSN_DHT_GPIO`. |
 | Địa chỉ cha | `firmware/node/cfg/<node>.defaults`. |
-| Timeout offline | `NODE_OFFLINE_TIMEOUT_MS` và `NODE_STARTUP_GRACE_MS` – `gateway_coordinator/main/main.c`. |
+| Timeout offline | Công thức `NODE_OFFLINE_TIMEOUT_MS(period_s)` và `NODE_STARTUP_GRACE_MS` – `gateway_coordinator/main/main.c`. |
 | Mục tiêu PDR/RTT | `PDR_TARGET`, `RTT_TARGET` – `wsn_node.py`. |
 
 ---
@@ -896,7 +998,8 @@ Nếu `0 < tx < 100`, cột `ghi_chu` có thêm "mau duoi 100 goi".
 | Node báo `Chua thay mang` liên tục | Gateway hoặc node cha phải được bật trước. Kênh phải là 25. Vai trò build phải đúng (Router dùng ZCZR, ED dùng ZED). |
 | Node con không xuất hiện ở gateway | Node cha phải đang chạy và có log `FORWARD`. `CONFIG_WSN_PARENT_ADDR` phải đúng short address hiện tại của cha. Thử thêm log `REJECT`/`DROP` trên cha. |
 | N2.1 không làm gì sau khi boot | `CONFIG_WSN_PARENT_ADDR` vẫn là `0x0000` (xem mục 2). |
-| Gateway báo `NODE_OFFLINE` | Gateway không nhận packet trong 20 s. Kiểm tra nguồn, vùng phủ sóng, relay của node cha và `NODE_PERIOD_S`. |
+| Gateway báo `NODE_OFFLINE` | Gateway không nhận packet trong 3 × `period_s` + 5 s (20 s). Kiểm tra nguồn, vùng phủ sóng, relay của node cha, và gateway có được nạp lại sau khi đổi `period_s` không. |
+| `RTT_CSV,...,-1` liên tục | APP_ACK không về tới node. Xem log `ACK_DROP`/`ROUTE` ở các Router trên đường đi và `TX_DROP` ở gateway. |
 | `sensor_error` = `NO_RESPONSE` / `BUS_LOW` / `TIMING` / `CHECKSUM` | Kiểm tra 3,3 V, GND, GPIO 4, pull-up ngoài và độ dài dây. Packet vẫn được gửi nhưng `temp` là `null`. |
 | `Brownout detector was triggered` | Đổi nguồn hoặc cáp, đo điện áp 3V3 lúc radio đang phát. |
 | `PermissionError` khi ghi CSV | Đóng file trong Excel hoặc dừng logger cũ. |
