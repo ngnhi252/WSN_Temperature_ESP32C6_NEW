@@ -750,6 +750,9 @@
           <div>Relay: <strong>${n.relay_cnt ?? 0}</strong></div>
           <div>Pin: <strong>${n.vbat ? `${n.vbat} mV` : "—"}</strong></div>
           <div>Src: <strong>${n.src_addr || "—"}</strong></div>
+          <div style="grid-column:1/-1" title="Gateway đo ở chặng cuối N→GW; mọi gói đều vào gateway qua N">
+            RSSI/LQI chặng cuối N→GW: <strong>${n.rssi ?? "—"}${n.rssi != null ? " dBm" : ""} / ${n.lqi ?? "—"}</strong>
+          </div>
         </div>
       `;
       el.nodeCards.appendChild(card);

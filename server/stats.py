@@ -184,6 +184,8 @@ class NetworkState:
             "ts": None,
             "src_addr": None,
             "relay_cnt": 0,
+            "rssi": None,  # chang cuoi N -> GW
+            "lqi": None,
             "last_seen_epoch": None,
             "last_seen_time": None,
             "last_seen_age_ms": None,
@@ -247,6 +249,9 @@ class NetworkState:
         vbat = int(msg["vbat"]) if msg.get("vbat") is not None else None
         src_addr = msg.get("src_addr")
         dup = int(msg.get("dup", 0) or 0)
+        # RSSI/LQI do GW do o chang cuoi N -> GW, khong phai link cua chinh node nguon
+        rssi = int(msg["rssi"]) if msg.get("rssi") is not None else None
+        lqi = int(msg["lqi"]) if msg.get("lqi") is not None else None
 
         generated_events: List[dict] = []
 
@@ -292,6 +297,8 @@ class NetworkState:
                     "src_addr": src_addr,
                     "relay_cnt": relay_cnt,
                     "hop": hop,
+                    "rssi": rssi,
+                    "lqi": lqi,
                     "last_seen_epoch": round(now, 3),
                     "last_seen_time": pc_time,
                     "last_seen_age_ms": 0,
@@ -382,6 +389,8 @@ class NetworkState:
                 "src_addr": src_addr,
                 "relay_cnt": relay_cnt,
                 "hop": hop,
+                "rssi": rssi,
+                "lqi": lqi,
                 "dup": dup,
                 "path": get_path_to_gw(node_id),
             }

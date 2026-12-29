@@ -314,6 +314,7 @@ class Run:
             pdr_goal = PDR_TARGET.get(s.hop, "")
             rtt_goal = RTT_TARGET.get(s.hop, "")
             rtt_avg = avg(s.rtt)
+            one_hop = TOPO_HOP.get(node_id) == 1
 
             if not tx:
                 verdict = "KHONG CO DU LIEU"
@@ -341,7 +342,9 @@ class Run:
                 "rtt_tb_ms": rtt_avg, "rtt_max_ms": max(s.rtt) if s.rtt else "",
                 "so_ack_mat": s.ack_lost,
                 "rtt_muc_tieu_ms": rtt_goal,
-                "rssi_tb_dbm": avg(s.rssi), "lqi_tb": avg(s.lqi),
+                # RSSI/LQI trong JSON la cua chang cuoi N -> GW: chi co nghia cho node 1 hop (N)
+                "rssi_tb_dbm": avg(s.rssi) if one_hop else "",
+                "lqi_tb": avg(s.lqi) if one_hop else "",
                 "so_lan_offline": s.offline_count,
                 "phat_hien_mat_s": avg(s.detect),
                 "thoi_gian_offline_s": round(offline, 1) if s.offline_count else "",

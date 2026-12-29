@@ -28,8 +28,13 @@ TELEMETRY_CSV_FIELDS = [
     "src_addr",
     "relay_cnt",
     "hop",
+    "rssi",
+    "lqi",
     "dup",
 ]
+
+# RSSI/LQI do gateway do o chang cuoi N -> GW (moi goi deu vao GW qua N)
+EXTRA_TELEMETRY_COLUMNS = {"rssi": "INTEGER", "lqi": "INTEGER"}
 
 SUMMARY_CSV_FIELDS = [
     "session_id",
@@ -90,10 +95,17 @@ class WsnDatabase:
                     src_addr TEXT,
                     relay_cnt INTEGER,
                     hop INTEGER,
-                    dup INTEGER
+                    dup INTEGER,
+                    rssi INTEGER,
+                    lqi INTEGER
                 )
                 """
             )
+            # DB cu chua co cot rssi/lqi: them cot, giu nguyen du lieu
+            have = {r[1] for r in cur.execute("PRAGMA table_info(telemetry)").fetchall()}
+            for col, typ in EXTRA_TELEMETRY_COLUMNS.items():
+                if col not in have:
+                    cur.execute(f"ALTER TABLE telemetry ADD COLUMN {col} {typ}")
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS node_status (
