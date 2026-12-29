@@ -7,7 +7,8 @@ Firmware ESP-IDF (ESP32-C6) cho mạng cảm biến nhiệt độ Zigbee:
 - Gateway in mỗi packet nhận được thành một dòng JSON qua UART và trả **APP_ACK** về node nguồn. Node nguồn đo RTT và in ra log dạng `RTT_CSV`.
 - End Device (N1.1, N2.1) có thể bật deep sleep giữa hai lần gửi (`CONFIG_WSN_DEEP_SLEEP`, mặc định tắt).
 - Chi tiết thay đổi so với bản gốc `45c69d6`: xem `note_log.md`.
-- Chương trình Python `wsn_node.py` trên máy tính đọc các dòng JSON này, lưu vào CSV/SQLite và tính PDR theo số thứ tự packet (`seq`).
+- Chương trình Python `wsn_node.py` trên máy tính đọc các dòng JSON này, lưu vào CSV/SQLite và tính PDR theo số thứ tự packet (`seq`). Khi có `--node-ports`, nó đọc thêm cổng của các node để lấy `RTT_CSV`.
+- Dashboard web `server/` (FastAPI + WebSocket + SQLite) đọc cùng dòng JSON đó từ gateway, dùng cho bài T8 (mục 10).
 
 ---
 
@@ -36,8 +37,16 @@ wsn_temperature_new/
 │       ├── cfg/role_ed.defaults    # CONFIG_ZB_ZED=y, CONFIG_WSN_DEEP_SLEEP (mặc định tắt)
 │       ├── partitions.csv
 │       └── sdkconfig.defaults
+├── server/                         # Dashboard FastAPI cho T8 (chạy bằng tools/run_dashboard.ps1)
+│   ├── topology.py                 # Bản sao bảng topology (tên, ngưỡng) phải khớp wsn_topology.c
+│   ├── stats.py, database.py       # Trạng thái node, PDR, SQLite, export CSV
+│   ├── ingest.py                   # Đọc cổng gateway + chế độ giả lập
+│   ├── static/                     # Giao diện web
+│   ├── .venv/                      # Môi trường Python (bị .gitignore)
+│   └── data/                       # wsn_dashboard.db, blynk_config.json có token (bị .gitignore)
 ├── tools/build_node.ps1            # Build (và nạp + monitor) cho một node
-├── wsn_node.py                     # Logger + báo cáo PDR trên PC
+├── tools/run_dashboard.ps1         # Chạy dashboard
+├── wsn_node.py                     # Logger + báo cáo PDR/RTT trên PC (T1–T6)
 └── wsn_logs/                       # Kết quả đo (bị .gitignore)
 ```
 
@@ -101,7 +110,7 @@ Khi gateway tạo mạng mới (factory reset hoặc xóa flash), short address 
 | N1 | COM10 |
 | N1.1 | COM11 |
 | N2 | COM8 |
-| N2.1 | Chưa xác định (xem Device Manager) |
+| N2.1 | COM5 |
 
 Cổng COM có thể đổi khi cắm sang lỗ USB khác. Trước khi nạp, kiểm tra lại: board gateway in JSON `{"type":"telemetry",...}`, board node in `WSN_NODE: Nut <tên> ...`. Nạp nhầm firmware node vào cổng của gateway sẽ xóa gateway.
 
@@ -802,6 +811,13 @@ py -m pip install pyserial
 
 Cài `pyserial` bằng đúng trình Python dùng để chạy `wsn_node.py`.
 
+Dashboard dùng môi trường riêng trong `server\.venv` (script `tools\run_dashboard.ps1` tìm Python ở đó):
+
+```powershell
+py -m venv server\.venv
+server\.venv\Scripts\pip install -r server\requirements.txt
+```
+
 ---
 
 ## 6. Build và nạp
@@ -895,7 +911,7 @@ rồi build và nạp lại `n1_1`, `n2_1` bằng `tools/build_node.ps1` (script
 
 ### 6.6 Lấy log RTT
 
-RTT chỉ được in ở node nguồn, mỗi packet một dòng:
+RTT chỉ được in ở node nguồn, mỗi packet một dòng. Cách dễ nhất là cho `wsn_node.py` đọc cổng của node bằng `--node-ports` (mục 7): RTT được ghi thẳng vào `rtt.csv` và `summary.csv`. Cách thủ công bằng idf monitor ở dưới vẫn dùng được.
 
 ```text
 RTT_CSV,N1.1,42,87
@@ -918,11 +934,12 @@ Select-String -Path <file_log> -Pattern '^RTT_CSV,' | ForEach-Object { $_.Line }
 
 ## 7. Ghi log và báo cáo với `wsn_node.py`
 
-Đóng monitor của gateway trước, vì chỉ một chương trình được giữ COM12 tại một thời điểm. Sau đó chạy từ thư mục gốc của repo:
+**Đóng mọi idf monitor (Ctrl+]) trước khi chạy**, vì mỗi cổng COM chỉ một chương trình được mở tại một thời điểm. Cũng không chạy `wsn_node.py` và dashboard cùng lúc: cả hai đều cần COM12. Chạy từ thư mục gốc của repo:
 
 ```powershell
 py wsn_node.py --port COM12
 py wsn_node.py --port COM12 --test T3 --scenario xuyen_tuong --distance 5 --nodes 3,1,5 --expected 100
+py wsn_node.py --port COM12 --test T3 --scenario 2hop --nodes 1 --node-ports "N=COM7,N1=COM10"
 ```
 
 | Tùy chọn | Ý nghĩa | Mặc định |
@@ -935,8 +952,9 @@ py wsn_node.py --port COM12 --test T3 --scenario xuyen_tuong --distance 5 --node
 | `--distance` | Khoảng cách (m). Bỏ trống thì chương trình hỏi `Khoang cach (m)` | hỏi, có thể để trống |
 | `--nodes` | Danh sách ID node cần thống kê, ví dụ `3,1,5`. Bỏ trống thì node nào gửi telemetry sẽ được thêm tự động | tự phát hiện |
 | `--expected` | Số packet kỳ vọng cho mỗi node. `0` nghĩa là dùng toàn bộ dải `seq` quan sát được | `0` |
+| `--node-ports` | Cổng của các node, dạng `TEN=COMx` cách nhau dấu phẩy, ví dụ `"N=COM7,N1=COM10,N1.1=COM11"`. Mỗi cổng một luồng đọc riêng (không reset board, mất cổng thì tự nối lại). Dùng để lấy `RTT_CSV` và log relay. Bỏ trống thì chỉ đọc gateway như cũ | không có |
 
-Logger **không tự dừng** khi đã đủ số packet. Nhấn **Ctrl+C** để kết thúc; logger sẽ đóng file và ghi báo cáo. Nếu mất kết nối COM, logger thử kết nối lại mỗi 2 s.
+Logger **không tự dừng** khi đã đủ số packet. Nhấn **Ctrl+C** để kết thúc; logger sẽ đóng file và ghi báo cáo. Nếu mất kết nối COM (gateway hoặc node), logger thử kết nối lại mỗi 2 s; mất cổng node không làm dừng việc đọc gateway.
 
 Để đo PDR từ `seq = 0`, hãy chạy logger trước rồi mới reset các node cần đo.
 
@@ -948,11 +966,19 @@ Mỗi lần chạy tạo một thư mục `wsn_logs/<test>_<scenario>_<distance>
 |---|---|
 | `config.json` | Tham số của lần chạy (`vars(args)`). |
 | `all_nodes.csv` | Telemetry của mọi node, UTF-8 BOM, flush sau mỗi dòng. |
-| `node_<id>_<name>.csv` | Telemetry riêng của từng node, ví dụ `node_5_N1_1.csv`. |
+| `node_<id>_<name>.csv` | Telemetry riêng của từng node, ví dụ `node_5_N1_1.csv`. Cột `rtt_ms` ở đây luôn trống (gateway không gửi RTT); RTT nằm trong `rtt.csv`. |
 | `wsn_data.db` | SQLite (WAL) gồm bảng `telemetry` và `node_status`. |
-| `summary.csv` | Tổng kết theo node: số packet phát/nhận/mất/trùng, số packet mất liên tiếp lớn nhất, PDR, số lần offline, thời gian phát hiện mất node, `ket_qua`, `ghi_chu`. |
+| `log_<tên>.txt` | Mọi dòng đọc được từ từng cổng, kể cả gateway (`log_GW.txt`), đầu dòng là giờ máy tính tới mili giây. Dòng `###` đánh dấu lúc nối/mất cổng. |
+| `rtt.csv` | Chỉ có khi dùng `--node-ports`: `pc_time, scenario, node, seq, rtt_ms` tách từ các dòng `RTT_CSV`. |
+| `summary.csv` | Tổng kết theo node: số packet phát/nhận/mất/trùng, số packet mất liên tiếp lớn nhất, PDR, `rtt_tb_ms`, `rtt_max_ms`, `so_ack_mat`, RSSI/LQI, số lần offline, thời gian phát hiện mất node, `ket_qua`, `ghi_chu`. |
 
-Ngoài ra, `wsn_logs/tong_hop.csv` được nối thêm các dòng tổng kết của mọi lần đo.
+Ngoài ra, `wsn_logs/tong_hop.csv` được nối thêm các dòng tổng kết của mọi lần đo. Nếu `tong_hop.csv` cũ có bộ cột khác (bản trước chưa có `so_ack_mat`), logger đổi tên nó thành `tong_hop_cu_<thời gian>.csv` rồi tạo file mới.
+
+Quy ước RTT và RSSI trong `summary.csv`:
+
+- `rtt_tb_ms`, `rtt_max_ms` chỉ tính từ các RTT hợp lệ. Mỗi dòng `RTT_CSV,...,-1` chỉ được đếm vào `so_ack_mat`.
+- Không có dòng RTT nào (không dùng `--node-ports`, hoặc không mở cổng của node đó) thì `ghi_chu` có "chua do RTT".
+- `rssi_tb_dbm`, `lqi_tb` chỉ điền cho node 1 hop (N). RSSI/LQI trong JSON là của **chặng cuối N→GW**, vì gói của mọi node đều vào gateway qua N; với các node khác hai cột này để trống. Muốn đo link N1→N hay N1.1→N1, xem dòng `RX ... rssi=.., lqi=..` trong `log_<tên relay>.txt`.
 
 ### Cách tính PDR (`NodeStats`)
 
@@ -971,7 +997,7 @@ Giá trị `ket_qua`:
 | `XEM THOI GIAN PHAT HIEN` | Bài test là T6. |
 | `CHUA DU MAU` | Có `--expected` nhưng chưa nhận đủ số packet đó. |
 | `THIEU SO HOP` | Không biết node có bao nhiêu hop. |
-| `DAT` / `KHONG DAT` | So PDR với `PDR_TARGET`. RTT chỉ được xét khi có dữ liệu RTT. |
+| `DAT` / `KHONG DAT` | So PDR với `PDR_TARGET`; nếu có RTT hợp lệ thì `rtt_tb_ms` phải ≤ `RTT_TARGET`. Không có RTT thì chỉ xét PDR và ghi chú "chua do RTT". |
 
 Nếu `0 < tx < 100`, cột `ghi_chu` có thêm "mau duoi 100 goi".
 
@@ -981,7 +1007,7 @@ Nếu `0 < tx < 100`, cột `ghi_chu` có thêm "mau duoi 100 goi".
 
 | Muốn thay đổi | Sửa ở đâu |
 |---|---|
-| Cây mạng, ID, vai trò, ngưỡng nhiệt | `wsn_topology.c` (bảng `s_topo`) và `wsn_topology.h`. Đồng bộ thêm `NODES`/`TOPO_HOP` trong `wsn_node.py`, danh sách `ValidateSet` cùng quy tắc chọn vai trò trong `build_node.ps1`, và các file `cfg/*.defaults`. |
+| Cây mạng, ID, vai trò, ngưỡng nhiệt | `wsn_topology.c` (bảng `s_topo`) và `wsn_topology.h`. Đồng bộ thêm `NODES`/`TOPO_HOP` trong `wsn_node.py`, `TOPOLOGY_LIST` trong `server/topology.py` (dashboard), danh sách `ValidateSet` cùng quy tắc chọn vai trò trong `build_node.ps1`, và các file `cfg/*.defaults`. |
 | Kênh, cluster, định dạng packet, flags | `wsn_protocol.h` (phải build lại **cả** gateway và mọi node). |
 | Chu kỳ gửi | Cột `period_s` trong `wsn_topology.c`; nạp lại **cả node lẫn gateway**. |
 | Deep sleep End Device | `CONFIG_WSN_DEEP_SLEEP` trong `cfg/role_ed.defaults` (mục 6.5). |
@@ -997,7 +1023,7 @@ Nếu `0 < tx < 100`, cột `ghi_chu` có thêm "mau duoi 100 goi".
 
 | Hiện tượng | Kiểm tra |
 |---|---|
-| `Could not open COMx` | Cáp USB phải là loại có truyền dữ liệu; kiểm tra số COM trong Device Manager; đóng monitor hoặc logger khác đang giữ cổng. |
+| `Could not open COMx` / `PermissionError` khi mở cổng | Cáp USB phải là loại có truyền dữ liệu; kiểm tra số COM trong Device Manager; đóng idf monitor, dashboard hoặc logger khác đang giữ cổng. |
 | Node báo `Chua thay mang` liên tục | Gateway hoặc node cha phải được bật trước. Kênh phải là 25. Vai trò build phải đúng (Router dùng ZCZR, ED dùng ZED). |
 | Node con không xuất hiện ở gateway | Node cha phải đang chạy và có log `FORWARD`. `CONFIG_WSN_PARENT_ADDR` phải đúng short address hiện tại của cha. Thử thêm log `REJECT`/`DROP` trên cha. |
 | N2.1 không làm gì sau khi boot | `CONFIG_WSN_PARENT_ADDR` vẫn là `0x0000` (xem mục 2). |
@@ -1007,3 +1033,121 @@ Nếu `0 < tx < 100`, cột `ghi_chu` có thêm "mau duoi 100 goi".
 | `Brownout detector was triggered` | Đổi nguồn hoặc cáp, đo điện áp 3V3 lúc radio đang phát. |
 | `PermissionError` khi ghi CSV | Đóng file trong Excel hoặc dừng logger cũ. |
 | `Chua cai pyserial` | `py -m pip install pyserial`. |
+
+---
+
+## 10. Lệnh chạy cho từng bài kiểm thử T1–T8
+
+Quy tắc chung:
+
+- **Đóng mọi idf monitor (Ctrl+]) trước khi chạy** `wsn_node.py` hay dashboard. Monitor đang mở sẽ giữ cổng và logger báo `PermissionError`.
+- **`wsn_node.py` (T1–T6) và dashboard (T8) không mở COM12 cùng lúc.** Chạy xong bài này, nhấn Ctrl+C rồi mới chạy bài kia.
+- Chạy logger trước rồi mới reset các node cần đo, để `seq` bắt đầu từ 0.
+- Cổng COM dưới đây theo mục 2 (GW COM12, N COM7, N1 COM10, N2 COM8, N1.1 COM11, N2.1 COM5). Kiểm tra lại trong Device Manager trước mỗi buổi đo.
+- `--nodes` chỉ chọn node để **thống kê**. Node không có trong danh sách vẫn phát sóng; muốn bỏ hẳn node nào thì phải tắt nguồn node đó.
+- Kết quả của mọi lần đo được nối vào `wsn_logs/tong_hop.csv`, mỗi node một dòng.
+
+### T1 – Đo nhiệt độ
+
+Đặt DHT11 của node cạnh nhiệt kế tham chiếu, chờ ổn định vài phút, rồi ghi khoảng 30 mẫu:
+
+```powershell
+py wsn_node.py --port COM12 --test T1 --scenario phong_tham_chieu --nodes 3 --expected 30
+```
+
+Lấy cột `temp` trong `node_3_N.csv`, ghi số đọc của nhiệt kế tham chiếu vào cột bên cạnh (Excel). Sai số = `temp − T_ref`, độ lặp lại = độ lệch chuẩn của `temp`. Lặp lại ở 2–3 mức nhiệt nếu có. DHT11 có độ phân giải 1 °C, sai số danh định ±2 °C.
+
+### T2 – Truyền 1-hop (N → GW)
+
+```powershell
+py wsn_node.py --port COM12 --test T2 --scenario 1hop --distance 3 --nodes 3 --expected 100 --node-ports "N=COM7"
+```
+
+100 gói với chu kỳ 5 s mất khoảng 8,5 phút. Xem trong `summary.csv`: `so_goi_phat`, `so_goi_nhan`, `pdr_pct`, `rtt_tb_ms`, `rtt_max_ms`, `so_ack_mat`, `rssi_tb_dbm`, `lqi_tb`. RTT từng gói nằm trong `rtt.csv`.
+
+### T3 – Truyền 2-hop (N1 → N → GW)
+
+```powershell
+py wsn_node.py --port COM12 --test T3 --scenario 2hop --nodes 1 --expected 100 --node-ports "N=COM7,N1=COM10"
+```
+
+Bằng chứng tuyến đi qua relay, cùng một `seq`:
+
+- `log_N1.txt` (nguồn): `SEND N1 -> N | seq=..`, `ACK N1 | seq=..`, `RTT_CSV,N1,..`.
+- `log_N.txt` (relay): `RX N1 | seq=.., rssi=.., lqi=..`, `FORWARD 0x0000 | node=N1, seq=.., relay_cnt=1`, `ACK_FWD`.
+- `log_GW.txt` (gateway): JSON có `"name":"N1"`, `"hop":2`, `"relay_cnt":1`.
+
+Muốn thử 3 hop thì thay bằng `--nodes 5 --node-ports "N=COM7,N1=COM10,N1.1=COM11"`.
+
+### T4 – Tải đa nút
+
+Chạy 3 kịch bản; trước mỗi kịch bản chỉ cấp nguồn cho gateway và các node trong kịch bản đó:
+
+```powershell
+# Chi N
+py wsn_node.py --port COM12 --test T4 --scenario tai_1 --nodes 3 --expected 100 --node-ports "N=COM7"
+# N + N1
+py wsn_node.py --port COM12 --test T4 --scenario tai_2 --nodes 3,1 --expected 100 --node-ports "N=COM7,N1=COM10"
+# N + N1 + N2
+py wsn_node.py --port COM12 --test T4 --scenario tai_3 --nodes 3,1,2 --expected 100 --node-ports "N=COM7,N1=COM10,N2=COM8"
+```
+
+N là relay của mọi node nên luôn phải bật, và N cũng tự gửi số đo. So sánh `pdr_pct`, `rtt_tb_ms`, `so_ack_mat` của các dòng `tai_1`, `tai_2`, `tai_3` trong `tong_hop.csv`.
+
+### T5 – Vị trí, vật cản
+
+Mỗi vị trí hoặc vật cản là một kịch bản; giữ nguyên các node khác:
+
+```powershell
+py wsn_node.py --port COM12 --test T5 --scenario thang --distance 2 --nodes 3 --expected 50 --node-ports "N=COM7"
+py wsn_node.py --port COM12 --test T5 --scenario xuyen_tuong --distance 5 --nodes 3 --expected 50 --node-ports "N=COM7"
+```
+
+`rssi_tb_dbm`, `lqi_tb` trong `summary.csv` chỉ có cho N (chặng N→GW). Muốn đo link N1→N hay N1.1→N1, dời node con, mở cổng của node cha bằng `--node-ports` và lọc RSSI/LQI trong log của node cha:
+
+```powershell
+Select-String -Path wsn_logs\<thu_muc>\log_N1.txt -Pattern 'RX N1.1'
+```
+
+### T6 – Lỗi và khôi phục (tắt relay)
+
+Ví dụ tắt relay N1 (node con N1.1 mất đường lên):
+
+```powershell
+py wsn_node.py --port COM12 --test T6 --scenario tat_N1 --nodes 1,5 --node-ports "N1.1=COM11"
+```
+
+1. Chạy ổn định ít nhất 2 phút.
+2. Rút nguồn N1, ghi lại giờ. Sau khoảng 20 s (3 × chu kỳ + 5 s) logger in `[STATUS] ... N1 -> OFFLINE`, sau đó tới N1.1. Gateway in `NODE_OFFLINE | N1 | nghi mat relay ...` vào `log_GW.txt`.
+3. Cắm lại N1, ghi lại giờ, chờ `ONLINE` của cả N1 và N1.1, rồi Ctrl+C.
+
+Kết quả: `so_lan_offline`, `phat_hien_mat_s` (tuổi gói cuối lúc gateway báo, khoảng 20 s), `thoi_gian_offline_s`. Thời gian phục hồi = giờ dòng `ONLINE` trong `log_GW.txt` trừ giờ cắm lại N1. Đường đi cố định nên N1.1 không tự chuyển sang cha khác. Vài ACK đầu sau khi relay khởi động lại có thể bị `-1` hoặc đến muộn (xem `tom_tat_thay_doi.md`).
+
+### T7 – Năng lượng
+
+Không có lệnh phần mềm riêng: đo dòng bằng đồng hồ, điện trở shunt hoặc INA219 nối vào nguồn của board (không cấp qua USB khi đo). Thời gian thức mỗi chu kỳ lấy từ dòng `Deep sleep .. ms (thuc .. ms)` khi bật deep sleep (mục 6.5), ví dụ:
+
+```powershell
+py wsn_node.py --port COM12 --test T7 --scenario chu_ky_30s --nodes 5 --node-ports "N1.1=COM11"
+```
+
+Dòng trung bình `I_tb = (I_thuc · t_thuc + I_ngu · t_ngu) / T`, tuổi thọ ≈ dung lượng pin (mAh) / `I_tb`. So sánh 2 chu kỳ (ví dụ 30 s và 60 s) bằng cách sửa `period_s` của N1.1 trong `wsn_topology.c`, rồi nạp lại **cả N1.1 và gateway**.
+
+### T8 – Tích hợp và dashboard
+
+Đóng `wsn_node.py` và idf monitor của gateway, rồi chạy:
+
+```powershell
+.\tools\run_dashboard.ps1 -Port COM12     # doc gateway that
+.\tools\run_dashboard.ps1 -Simulate       # gia lap 5 node, khong can mach
+```
+
+Mở `http://127.0.0.1:8000`. Cần kiểm tra:
+
+- Thẻ node: nhiệt độ, ONLINE/OFFLINE, CẢNH BÁO, `RSSI/LQI chặng cuối N→GW`.
+- Sơ đồ cây: gói của N1.1/N2.1 chạy qua N1/N2 rồi N (2-hop trở lên).
+- Biểu đồ lịch sử: bấm tên một node để thấy dải ngưỡng của node đó.
+- Ngưỡng: làm ấm DHT11 của N2 (ngưỡng 25 °C). Dashboard chỉ báo CẢNH BÁO khi firmware đặt bit ALARM, tức sau 2 lần đo liên tiếp vượt ngưỡng; tắt khi về trong `[low+1, high−1]`.
+- Export: nút **Telemetry CSV** (có cột `rssi`, `lqi`) và **Summary CSV** (PDR).
+
+Dữ liệu dashboard lưu ở `server/data/wsn_dashboard.db`. Token Blynk (nếu dùng) nằm trong `server/data/blynk_config.json`; cả thư mục này bị `.gitignore`. Dashboard không hiển thị RTT; RTT lấy bằng `wsn_node.py` ở T2–T4.
