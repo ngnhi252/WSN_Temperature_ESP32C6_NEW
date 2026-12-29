@@ -19,3 +19,7 @@ sdkconfig.old
 
 # Ghi chu ca nhan
 note_log.md
+
+# Dashboard: moi truong Python va du lieu chay (SQLite, blynk_config.json co token)
+server/.venv/
+server/data/
