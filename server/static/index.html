@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WSN Temperature Dashboard · ESP32-C6 Zigbee</title>
+  <link rel="stylesheet" href="/static/style.css?v=4" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot" id="wsDot"></div>
+      <div>
+        <h1>WSN Temperature Monitor</h1>
+        <p class="subtitle">ESP32-C6 Zigbee Multi-Hop · <span id="wsStatusText">Đang kết nối...</span> · Phiên <span id="sessionId">—</span></p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="control-group serial-group">
+        <select id="portSelect" title="Chọn cổng COM của Gateway">
+          <option value="">-- Chọn cổng COM --</option>
+        </select>
+        <button class="btn btn-icon" id="btnRefreshPorts" title="Làm mới danh sách cổng COM">↻</button>
+        <button class="btn btn-primary" id="btnSerialToggle">Kết nối COM</button>
+      </div>
+
+      <button class="btn btn-secondary" id="btnSimToggle" title="Chạy dữ liệu giả lập 5 node để kiểm tra giao diện">Giả lập: Tắt</button>
+      <button class="btn btn-secondary" id="btnResetSession" title="Bắt đầu phiên đo PDR mới">Reset phiên</button>
+      <a class="btn btn-outline" id="btnExportTel" href="/api/export/telemetry.csv" download>↓ Telemetry CSV</a>
+      <a class="btn btn-outline" id="btnExportSum" href="/api/export/summary.csv" download>↓ Summary CSV</a>
+      <button class="btn btn-secondary" id="btnBlynkModal" title="Cấu hình đẩy dữ liệu song song lên Blynk Cloud">☁ Blynk: Tắt</button>
+      <div class="theme-menu-wrap">
+        <button class="btn btn-secondary" id="btnUiSettings" title="Tùy chỉnh giao diện (Sáng/Tối, màu sắc, bố cục)">⚙ Giao diện</button>
+        <div class="ui-popover hidden" id="uiPopover">
+          <div class="ui-pop-title">Tùy chỉnh giao diện</div>
+          <div class="ui-pop-section">
+            <label>Chế độ nền</label>
+            <div class="pill-group" id="themeModePills">
+              <button class="pill active" data-theme="light">☀ Sáng</button>
+              <button class="pill" data-theme="dark">☾ Tối</button>
+            </div>
+          </div>
+          <div class="ui-pop-section">
+            <label>Màu chủ đạo</label>
+            <div class="accent-swatches" id="accentSwatches">
+              <button class="swatch-btn active" data-accent="#0284c7" style="background:#0284c7" title="Xanh dương"></button>
+              <button class="swatch-btn" data-accent="#0d9488" style="background:#0d9488" title="Xanh ngọc"></button>
+              <button class="swatch-btn" data-accent="#4f46e5" style="background:#4f46e5" title="Tím Indigo"></button>
+              <button class="swatch-btn" data-accent="#ea580c" style="background:#ea580c" title="Cam"></button>
+              <button class="swatch-btn" data-accent="#16a34a" style="background:#16a34a" title="Xanh lá"></button>
+            </div>
+          </div>
+          <div class="ui-pop-section">
+            <label>Mật độ hiển thị</label>
+            <div class="pill-group" id="densityPills">
+              <button class="pill active" data-density="normal">Tiêu chuẩn</button>
+              <button class="pill" data-density="compact">Gọn</button>
+            </div>
+          </div>
+          <div class="ui-pop-section">
+            <label>Ẩn / Hiện thành phần</label>
+            <div class="ui-toggles">
+              <label><input type="checkbox" data-section="topo" checked /> Sơ đồ Topology</label>
+              <label><input type="checkbox" data-section="chart" checked /> Biểu đồ nhiệt độ</label>
+              <label><input type="checkbox" data-section="pdr" checked /> Bảng thống kê PDR</label>
+              <label><input type="checkbox" data-section="events" checked /> Nhật ký sự kiện</label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="serial-banner hidden" id="serialBanner"></div>
+
+  <main class="container">
+    <!-- KPI Strip -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Node hoạt động</div>
+        <div class="kpi-value" id="kpiOnline">0 / 5</div>
+        <div class="kpi-sub" id="kpiGatewayState">Gateway: chưa kết nối</div>
+      </div>
+      <div class="kpi-card" id="kpiAlarmCard">
+        <div class="kpi-label">Cảnh báo nhiệt / lỗi</div>
+        <div class="kpi-value" id="kpiAlarms">0</div>
+        <div class="kpi-sub" id="kpiAlarmSub">Tất cả trong ngưỡng</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">PDR trung bình mạng</div>
+        <div class="kpi-value" id="kpiPdr">—</div>
+        <div class="kpi-sub">Mục tiêu: ≥95% (1 hop), ≥90% (2-3 hop)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Tổng gói Nhận / Mất</div>
+        <div class="kpi-value" id="kpiPackets">0 / 0</div>
+        <div class="kpi-sub" id="kpiDupSub">Trùng: 0 gói</div>
+      </div>
+    </section>
+
+    <!-- Main Row: Topology + Realtime Node Cards -->
+    <section class="split-main">
+      <div class="panel topo-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Sơ đồ cây mạng Zigbee (Topology)</h2>
+            <p class="panel-hint">Bấm vào từng node để lọc biểu đồ lịch sử · Hiệu ứng luồng gói tin realtime</p>
+          </div>
+          <div class="legend-inline">
+            <span><i class="dot dot-online"></i>Online</span>
+            <span><i class="dot dot-alarm"></i>Cảnh báo</span>
+            <span><i class="dot dot-offline"></i>Offline</span>
+          </div>
+        </div>
+        <div class="topo-wrap">
+          <svg id="topoSvg" viewBox="0 0 560 360" preserveAspectRatio="xMidYMid meet"></svg>
+        </div>
+      </div>
+
+      <div class="panel nodes-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Giám sát Realtime các Node cảm biến</h2>
+            <p class="panel-hint">Đọc DHT11 qua custom cluster 0xFC01 (Channel 25)</p>
+          </div>
+        </div>
+        <div class="node-cards" id="nodeCards"></div>
+      </div>
+    </section>
+
+    <!-- Historical Temperature Chart -->
+    <section class="panel chart-panel">
+      <div class="panel-header chart-header">
+        <div>
+          <h2>Biểu đồ lịch sử nhiệt độ (°C)</h2>
+          <p class="panel-hint" id="chartHint">Hiển thị tất cả node · Di chuột vào biểu đồ để xem chi tiết</p>
+        </div>
+        <div class="chart-toolbar">
+          <div class="pill-group" id="nodeFilterPills"></div>
+          <div class="pill-group" id="rangePills">
+            <button class="pill" data-min="5">5p</button>
+            <button class="pill" data-min="15">15p</button>
+            <button class="pill active" data-min="60">1g</button>
+            <button class="pill" data-min="360">6g</button>
+            <button class="pill" data-min="1440">24g</button>
+            <button class="pill" data-min="0">Tất cả</button>
+          </div>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="chkSessionOnly" />
+            <span>Chỉ phiên này</span>
+          </label>
+        </div>
+      </div>
+      <div class="chart-canvas-wrap">
+        <canvas id="tempChart"></canvas>
+        <div class="chart-tooltip hidden" id="chartTooltip"></div>
+      </div>
+      <div class="chart-legend" id="chartLegend"></div>
+    </section>
+
+    <!-- Bottom Row: PDR Table + Live Event Log -->
+    <section class="split-bottom">
+      <div class="panel pdr-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Thống kê chất lượng mạng (PDR)</h2>
+            <p class="panel-hint">Tính theo dải SEQ giống wsn_node.py (xử lý tràn 16-bit & phát hiện reset)</p>
+          </div>
+          <div class="panel-actions">
+            <a class="btn btn-sm btn-outline" href="/api/export/summary.csv" download>Xuất PDR CSV</a>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="pdr-table">
+            <thead>
+              <tr>
+                <th>Node</th>
+                <th>Hop</th>
+                <th>Phát</th>
+                <th>Nhận</th>
+                <th>Mất</th>
+                <th>Trùng</th>
+                <th>Mất LT max</th>
+                <th>PDR</th>
+                <th>Mục tiêu</th>
+                <th>Offline</th>
+                <th>Phát hiện</th>
+                <th>Kết quả</th>
+                <th>Ghi chú</th>
+              </tr>
+            </thead>
+            <tbody id="pdrTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel events-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Nhật ký sự kiện & Cảnh báo</h2>
+            <p class="panel-hint">Online/Offline, vượt ngưỡng nhiệt, lỗi cảm biến, reset SEQ</p>
+          </div>
+        </div>
+        <div class="event-list" id="eventList"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Blynk Cloud Configuration Modal -->
+  <div class="modal-backdrop hidden" id="blynkModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3>☁ Tích hợp Blynk Cloud (Web &amp; App điện thoại)</h3>
+          <p class="panel-hint">Đẩy dữ liệu từ server lên Blynk Cloud qua HTTPS — xem từ 4G/mọi mạng</p>
+        </div>
+        <button class="btn btn-icon" id="btnCloseBlynk" title="Đóng">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="blynk-status-bar" id="blynkStatusBar">Trạng thái: Chưa bật</div>
+
+        <div class="form-grid">
+          <label class="form-field">
+            <span>Blynk Auth Token (lấy từ Device Info trên blynk.cloud)</span>
+            <input type="password" id="blynkToken" placeholder="Nhập BLYNK_AUTH_TOKEN (để trống nếu giữ token cũ)" autocomplete="off" />
+          </label>
+          <div class="form-row">
+            <label class="form-field">
+              <span>Blynk Server</span>
+              <select id="blynkServer">
+                <option value="blynk.cloud">blynk.cloud (Tự động)</option>
+                <option value="sgp1.blynk.cloud">sgp1.blynk.cloud (Singapore)</option>
+                <option value="fra1.blynk.cloud">fra1.blynk.cloud (Frankfurt)</option>
+                <option value="ny3.blynk.cloud">ny3.blynk.cloud (New York)</option>
+                <option value="lon1.blynk.cloud">lon1.blynk.cloud (London)</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span>Chu kỳ đẩy (giây)</span>
+              <input type="number" id="blynkInterval" min="1" max="60" value="2" />
+            </label>
+          </div>
+          <label class="form-field">
+            <span>Event Code gửi thông báo đẩy (tùy chọn, vd: temp_alarm)</span>
+            <input type="text" id="blynkEventCode" placeholder="Bỏ trống nếu không dùng Push Notification" />
+          </label>
+          <label class="checkbox-inline" style="font-size:0.86rem;color:var(--text)">
+            <input type="checkbox" id="blynkEnabled" />
+            <span><strong>Bật đẩy dữ liệu tự động lên Blynk Cloud</strong></span>
+          </label>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn btn-secondary" id="btnBlynkTest">Kiểm tra Token</button>
+          <button class="btn btn-primary" id="btnBlynkSave">Lưu &amp; Áp dụng</button>
+        </div>
+        <div class="blynk-test-result hidden" id="blynkTestResult"></div>
+
+        <div class="pin-guide">
+          <div class="pin-guide-title">Bảng Virtual Pin cấu hình trên blynk.cloud (10 Datastreams — vừa đủ gói Free)</div>
+          <table class="pin-table">
+            <thead>
+              <tr><th>Pin</th><th>Nội dung</th><th>Kiểu dữ liệu</th><th>Đơn vị</th></tr>
+            </thead>
+            <tbody id="blynkPinTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=4"></script>
+</body>
+</html>

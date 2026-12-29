@@ -1,0 +1,294 @@
+"""Gateway USB Serial reader and built-in WSN simulator for testing without hardware."""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+import threading
+import time
+from typing import Callable, Dict, List, Optional
+
+try:
+    import serial
+    from serial.tools import list_ports
+except ImportError:  # pragma: no cover
+    serial = None
+    list_ports = None
+
+from .topology import (
+    FLAG_ALARM,
+    FLAG_SENSOR_ERR,
+    RELAY_CNT_SHIFT,
+    SENSOR_ERR_SHIFT,
+    SENSOR_NODES,
+)
+
+MessageCallback = Callable[[dict, float], None]
+StatusCallback = Callable[[dict], None]
+
+
+def list_serial_ports() -> List[dict]:
+    """Return available COM ports on Windows/Linux/macOS."""
+    if list_ports is None:
+        return []
+    ports = []
+    for p in sorted(list_ports.comports(), key=lambda x: x.device):
+        ports.append(
+            {
+                "device": p.device,
+                "description": p.description or p.device,
+                "hwid": p.hwid or "",
+            }
+        )
+    return ports
+
+
+class SerialGatewayReader:
+    """Background reader thread for ESP32-C6 Gateway Coordinator UART JSON stream."""
+
+    def __init__(self, on_message: MessageCallback, on_status: StatusCallback) -> None:
+        self._on_message = on_message
+        self._on_status = on_status
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._port: Optional[str] = None
+        self._baud: int = 115200
+        self._state: str = "disconnected"  # disconnected | connecting | connected | error
+        self._last_error: Optional[str] = None
+        self._lines_rx: int = 0
+        self._json_rx: int = 0
+
+    def status(self) -> dict:
+        with self._lock:
+            return {
+                "port": self._port,
+                "baud": self._baud,
+                "state": self._state,
+                "error": self._last_error,
+                "lines_rx": self._lines_rx,
+                "json_rx": self._json_rx,
+                "pyserial_available": serial is not None,
+            }
+
+    def _set_status(self, state: str, error: Optional[str] = None) -> None:
+        with self._lock:
+            self._state = state
+            self._last_error = error
+        self._on_status(self.status())
+
+    def connect(self, port: str, baud: int = 115200) -> dict:
+        if serial is None:
+            self._set_status("error", "Chua cai pyserial (pip install pyserial)")
+            return self.status()
+        self.disconnect()
+        with self._lock:
+            self._port = port.strip()
+            self._baud = int(baud)
+            self._lines_rx = 0
+            self._json_rx = 0
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                name=f"wsn-serial-{self._port}",
+                daemon=True,
+            )
+            self._thread.start()
+        self._set_status("connecting", None)
+        return self.status()
+
+    def disconnect(self) -> dict:
+        self._stop_event.set()
+        t = None
+        with self._lock:
+            t = self._thread
+            self._thread = None
+        if t is not None and t.is_alive():
+            t.join(timeout=2.5)
+        self._set_status("disconnected", None)
+        return self.status()
+
+    def _run_loop(self) -> None:
+        port = self._port
+        baud = self._baud
+        while not self._stop_event.is_set() and port:
+            ser = None
+            try:
+                ser = serial.Serial()
+                ser.port = port
+                ser.baudrate = baud
+                ser.timeout = 0.5
+                # Keep DTR/RTS low so opening COM does not auto-reset ESP32-C6
+                ser.dtr = False
+                ser.rts = False
+                ser.open()
+                ser.reset_input_buffer()
+                self._set_status("connected", None)
+
+                while not self._stop_event.is_set():
+                    raw = ser.readline()
+                    if not raw:
+                        continue
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    with self._lock:
+                        self._lines_rx += 1
+                    idx = line.find("{")
+                    if idx < 0:
+                        continue
+                    try:
+                        msg = json.loads(line[idx:])
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(msg, dict) and msg.get("type") in ("telemetry", "node_status"):
+                        with self._lock:
+                            self._json_rx += 1
+                        self._on_message(msg, time.time())
+            except Exception as exc:
+                if not self._stop_event.is_set():
+                    self._set_status("error", str(exc))
+                    self._stop_event.wait(2.0)
+            finally:
+                if ser is not None:
+                    try:
+                        if ser.is_open:
+                            ser.close()
+                    except Exception:
+                        pass
+
+
+class DemoSimulator:
+    """Generates realistic Gateway JSON packets for all 5 WSN nodes when testing without boards."""
+
+    _BASE_TEMPS: Dict[int, float] = {
+        3: 24.5,  # N (18..30)
+        1: 5.2,   # N1 (2..8)
+        2: 22.0,  # N2 (18..25)
+        5: 6.8,   # N1.1 (2..8) - occasionally crosses >8 C for alarm demo
+        6: 23.4,  # N2.1 (18..25)
+    }
+
+    _SRC_ADDRS: Dict[int, str] = {
+        3: "0x029C",
+        1: "0x029C",  # relayed through N
+        2: "0x029C",  # relayed through N
+        5: "0x029C",  # relayed through N1 -> N
+        6: "0x029C",  # relayed through N2 -> N
+    }
+
+    def __init__(self, on_message: MessageCallback, on_status: StatusCallback) -> None:
+        self._on_message = on_message
+        self._on_status = on_status
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._interval_s: float = 3.0
+        self._running: bool = False
+        self._start_mono: float = time.monotonic()
+        self._seq: Dict[int, int] = {n.id: 0 for n in SENSOR_NODES}
+        self._alarm_state: Dict[int, bool] = {n.id: False for n in SENSOR_NODES}
+
+    def status(self) -> dict:
+        return {
+            "enabled": self._running,
+            "interval_s": self._interval_s,
+        }
+
+    def start(self, interval_s: float = 3.0) -> dict:
+        self.stop()
+        self._interval_s = max(1.0, min(30.0, float(interval_s)))
+        self._stop_event.clear()
+        self._running = True
+        self._start_mono = time.monotonic()
+        self._seq = {n.id: 0 for n in SENSOR_NODES}
+        self._alarm_state = {n.id: False for n in SENSOR_NODES}
+        self._thread = threading.Thread(target=self._run, name="wsn-simulator", daemon=True)
+        self._thread.start()
+        self._on_status(self.status())
+        return self.status()
+
+    def stop(self) -> dict:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._thread = None
+        self._running = False
+        self._on_status(self.status())
+        return self.status()
+
+    def _run(self) -> None:
+        # Emit initial online events
+        now = time.time()
+        for node in SENSOR_NODES:
+            self._on_message(
+                {
+                    "type": "node_status",
+                    "node_id": node.id,
+                    "name": node.name,
+                    "parent_id": node.parent_id,
+                    "status": "online",
+                    "reason": "packet_received",
+                    "last_seen_age_ms": 0,
+                },
+                now,
+            )
+
+        tick = 0
+        while not self._stop_event.is_set():
+            tick += 1
+            uptime_ms = int((time.monotonic() - self._start_mono) * 1000)
+            for node in SENSOR_NODES:
+                if self._stop_event.is_set():
+                    break
+                seq = self._seq[node.id]
+                self._seq[node.id] = (seq + 1) & 0xFFFF
+
+                # Simulate minor realistic packet loss on deeper hops (~1% hop1, ~2.5% hop2, ~4% hop3)
+                drop_prob = 0.01 * node.hop
+                if tick > 2 and random.random() < drop_prob:
+                    continue
+
+                base = self._BASE_TEMPS.get(node.id, 24.0)
+                wave = math.sin(tick * 0.28 + node.id) * (1.8 if node.id == 5 else 1.2)
+                temp = round(base + wave + random.uniform(-0.3, 0.3), 1)
+
+                # Hysteresis alarm matching wsn_alarm.c (hyst = 1.0 C)
+                alarm = self._alarm_state[node.id]
+                if node.temp_low_c is not None and node.temp_high_c is not None:
+                    if not alarm and (temp < node.temp_low_c or temp > node.temp_high_c):
+                        alarm = True
+                    elif alarm and (node.temp_low_c + 1.0 <= temp <= node.temp_high_c - 1.0):
+                        alarm = False
+                    self._alarm_state[node.id] = alarm
+
+                relay_cnt = max(0, node.hop - 1)
+                # Rare simulated checksum glitch (~1%)
+                sensor_err = 4 if (tick > 5 and random.random() < 0.01) else 0
+                flags = (relay_cnt << RELAY_CNT_SHIFT)
+                if alarm:
+                    flags |= FLAG_ALARM
+                if sensor_err:
+                    flags |= FLAG_SENSOR_ERR | (sensor_err << SENSOR_ERR_SHIFT)
+
+                pkt = {
+                    "type": "telemetry",
+                    "node_id": node.id,
+                    "name": node.name,
+                    "seq": seq,
+                    "ts": uptime_ms,
+                    "temp": None if sensor_err else temp,
+                    "sensor_ok": sensor_err == 0,
+                    "sensor_error_code": sensor_err,
+                    "sensor_error": "CHECKSUM" if sensor_err else None,
+                    "vbat": 3300,
+                    "flags": flags,
+                    "src_addr": self._SRC_ADDRS.get(node.id, "0x029C"),
+                    "relay_cnt": relay_cnt,
+                    "hop": node.hop,
+                    "dup": 0,
+                }
+                self._on_message(pkt, time.time())
+                self._stop_event.wait(0.18)
+
+            self._stop_event.wait(self._interval_s)

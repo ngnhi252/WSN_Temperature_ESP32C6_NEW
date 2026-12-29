@@ -1,0 +1,215 @@
+"""SQLite persistence and CSV export helpers for the WSN dashboard."""
+
+from __future__ import annotations
+
+import csv
+import io
+import os
+import sqlite3
+import threading
+from typing import Iterable, List, Optional
+
+TELEMETRY_CSV_FIELDS = [
+    "session_id",
+    "pc_time",
+    "pc_epoch",
+    "node_id",
+    "name",
+    "seq",
+    "ts",
+    "temp",
+    "sensor_ok",
+    "sensor_error_code",
+    "sensor_error",
+    "vbat",
+    "flags",
+    "alarm",
+    "low_bat",
+    "src_addr",
+    "relay_cnt",
+    "hop",
+    "dup",
+]
+
+SUMMARY_CSV_FIELDS = [
+    "session_id",
+    "node_id",
+    "name",
+    "hop",
+    "tx",
+    "rx",
+    "lost",
+    "dup",
+    "max_consecutive_loss",
+    "pdr_pct",
+    "pdr_target",
+    "resets",
+    "offline_count",
+    "avg_detect_s",
+    "offline_total_s",
+    "verdict",
+    "note",
+]
+
+
+class WsnDatabase:
+    """Thread-safe SQLite storage in WAL mode."""
+
+    def __init__(self, db_path: str) -> None:
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(db_path, timeout=10, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS telemetry (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT,
+                    pc_time TEXT NOT NULL,
+                    pc_epoch REAL NOT NULL,
+                    node_id INTEGER NOT NULL,
+                    name TEXT,
+                    seq INTEGER,
+                    ts INTEGER,
+                    temp REAL,
+                    sensor_ok INTEGER,
+                    sensor_error_code INTEGER,
+                    sensor_error TEXT,
+                    vbat INTEGER,
+                    flags INTEGER,
+                    alarm INTEGER,
+                    low_bat INTEGER,
+                    src_addr TEXT,
+                    relay_cnt INTEGER,
+                    hop INTEGER,
+                    dup INTEGER
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS node_status (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT,
+                    pc_time TEXT NOT NULL,
+                    pc_epoch REAL NOT NULL,
+                    node_id INTEGER NOT NULL,
+                    name TEXT,
+                    parent_id INTEGER,
+                    status TEXT,
+                    reason TEXT,
+                    last_seen_age_ms INTEGER
+                )
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tel_epoch ON telemetry(pc_epoch)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tel_node_epoch ON telemetry(node_id, pc_epoch)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tel_session ON telemetry(session_id)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_status_epoch ON node_status(pc_epoch)")
+            self._conn.commit()
+
+    def insert_telemetry(self, row: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                f"INSERT INTO telemetry ({', '.join(TELEMETRY_CSV_FIELDS)}) "
+                f"VALUES ({', '.join('?' * len(TELEMETRY_CSV_FIELDS))})",
+                [row.get(k) for k in TELEMETRY_CSV_FIELDS],
+            )
+            self._conn.commit()
+
+    def insert_node_status(self, row: dict) -> None:
+        cols = [
+            "session_id",
+            "pc_time",
+            "pc_epoch",
+            "node_id",
+            "name",
+            "parent_id",
+            "status",
+            "reason",
+            "last_seen_age_ms",
+        ]
+        with self._lock:
+            self._conn.execute(
+                f"INSERT INTO node_status ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                [row.get(k) for k in cols],
+            )
+            self._conn.commit()
+
+    def query_history(
+        self,
+        node_id: Optional[int] = None,
+        since_epoch: Optional[float] = None,
+        session_id: Optional[str] = None,
+        limit: int = 2000,
+    ) -> List[dict]:
+        clauses = ["sensor_ok = 1", "temp IS NOT NULL"]
+        params: list = []
+        if node_id is not None:
+            clauses.append("node_id = ?")
+            params.append(node_id)
+        if since_epoch is not None:
+            clauses.append("pc_epoch >= ?")
+            params.append(since_epoch)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+
+        where = " AND ".join(clauses)
+        sql = (
+            "SELECT pc_time, pc_epoch, node_id, name, seq, temp, alarm, hop, relay_cnt "
+            f"FROM telemetry WHERE {where} ORDER BY pc_epoch DESC LIMIT ?"
+        )
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        # Reverse to ascending chronological order for chart rendering
+        return [dict(r) for r in reversed(rows)]
+
+    def query_telemetry_rows(
+        self,
+        node_id: Optional[int] = None,
+        since_epoch: Optional[float] = None,
+        session_id: Optional[str] = None,
+    ) -> List[dict]:
+        clauses = ["1=1"]
+        params: list = []
+        if node_id is not None:
+            clauses.append("node_id = ?")
+            params.append(node_id)
+        if since_epoch is not None:
+            clauses.append("pc_epoch >= ?")
+            params.append(since_epoch)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+
+        sql = (
+            f"SELECT {', '.join(TELEMETRY_CSV_FIELDS)} FROM telemetry "
+            f"WHERE {' AND '.join(clauses)} ORDER BY id ASC"
+        )
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+
+def rows_to_csv_bytes(rows: Iterable[dict], fieldnames: List[str]) -> bytes:
+    """Serialize rows into Excel-friendly UTF-8-SIG CSV bytes."""
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    for r in rows:
+        writer.writerow(r)
+    return buf.getvalue().encode("utf-8-sig")
