@@ -271,11 +271,8 @@ class NetworkState:
             if prev_status != "online":
                 st.mark_status("online", "packet_received", 0, now)
 
-            # Check alarm flag (fallback to threshold check if firmware flag not set)
+            # Chi dung bit ALARM cua firmware (da co xac nhan 2 lan vuot lien tiep va hysteresis 1 C)
             alarm = decoded["alarm"]
-            if not alarm and temp is not None and state["temp_low_c"] is not None and state["temp_high_c"] is not None:
-                if temp < state["temp_low_c"] or temp > state["temp_high_c"]:
-                    alarm = True
 
             state.update(
                 {

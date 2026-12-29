@@ -164,19 +164,16 @@ class DemoSimulator:
 
     _BASE_TEMPS: Dict[int, float] = {
         3: 24.5,  # N (18..30)
-        1: 5.2,   # N1 (2..8)
+        1: 26.0,  # N1 (18..30)
         2: 22.0,  # N2 (18..25)
-        5: 6.8,   # N1.1 (2..8) - occasionally crosses >8 C for alarm demo
+        5: 28.6,  # N1.1 (18..30) - thinh thoang vuot 30 C de thu ALARM
         6: 23.4,  # N2.1 (18..25)
     }
 
-    _SRC_ADDRS: Dict[int, str] = {
-        3: "0x029C",
-        1: "0x029C",  # relayed through N
-        2: "0x029C",  # relayed through N
-        5: "0x029C",  # relayed through N1 -> N
-        6: "0x029C",  # relayed through N2 -> N
-    }
+    # Moi goi vao GW qua chang cuoi N -> GW, nen src_addr luon la dia chi cua N (0x923C)
+    _SRC_ADDR_N = "0x923C"
+    _ALARM_HYST_C = 1.0        # = ALARM_HYST_C trong firmware/node/main/main.c
+    _ALARM_CONFIRM_COUNT = 2   # = WSN_ALARM_CONFIRM_COUNT trong wsn_alarm.h
 
     def __init__(self, on_message: MessageCallback, on_status: StatusCallback) -> None:
         self._on_message = on_message
@@ -188,6 +185,7 @@ class DemoSimulator:
         self._start_mono: float = time.monotonic()
         self._seq: Dict[int, int] = {n.id: 0 for n in SENSOR_NODES}
         self._alarm_state: Dict[int, bool] = {n.id: False for n in SENSOR_NODES}
+        self._exceed: Dict[int, int] = {n.id: 0 for n in SENSOR_NODES}
 
     def status(self) -> dict:
         return {
@@ -203,6 +201,7 @@ class DemoSimulator:
         self._start_mono = time.monotonic()
         self._seq = {n.id: 0 for n in SENSOR_NODES}
         self._alarm_state = {n.id: False for n in SENSOR_NODES}
+        self._exceed = {n.id: 0 for n in SENSOR_NODES}
         self._thread = threading.Thread(target=self._run, name="wsn-simulator", daemon=True)
         self._thread.start()
         self._on_status(self.status())
@@ -253,18 +252,25 @@ class DemoSimulator:
                 wave = math.sin(tick * 0.28 + node.id) * (1.8 if node.id == 5 else 1.2)
                 temp = round(base + wave + random.uniform(-0.3, 0.3), 1)
 
-                # Hysteresis alarm matching wsn_alarm.c (hyst = 1.0 C)
-                alarm = self._alarm_state[node.id]
-                if node.temp_low_c is not None and node.temp_high_c is not None:
-                    if not alarm and (temp < node.temp_low_c or temp > node.temp_high_c):
-                        alarm = True
-                    elif alarm and (node.temp_low_c + 1.0 <= temp <= node.temp_high_c - 1.0):
-                        alarm = False
-                    self._alarm_state[node.id] = alarm
-
                 relay_cnt = max(0, node.hop - 1)
                 # Rare simulated checksum glitch (~1%)
                 sensor_err = 4 if (tick > 5 and random.random() < 0.01) else 0
+
+                # Giong wsn_alarm_update(): bat sau 2 lan vuot lien tiep, tat khi vao lai [low+1, high-1].
+                # Loi cam bien thi giu nguyen trang thai cu.
+                alarm = self._alarm_state[node.id]
+                low, high = node.temp_low_c, node.temp_high_c
+                if not sensor_err and low is not None and high is not None:
+                    if not alarm:
+                        if temp < low or temp > high:
+                            self._exceed[node.id] += 1
+                            alarm = self._exceed[node.id] >= self._ALARM_CONFIRM_COUNT
+                        else:
+                            self._exceed[node.id] = 0
+                    elif low + self._ALARM_HYST_C <= temp <= high - self._ALARM_HYST_C:
+                        alarm = False
+                        self._exceed[node.id] = 0
+                    self._alarm_state[node.id] = alarm
                 flags = (relay_cnt << RELAY_CNT_SHIFT)
                 if alarm:
                     flags |= FLAG_ALARM
@@ -281,11 +287,14 @@ class DemoSimulator:
                     "sensor_ok": sensor_err == 0,
                     "sensor_error_code": sensor_err,
                     "sensor_error": "CHECKSUM" if sensor_err else None,
-                    "vbat": 3300,
+                    "vbat": 0,  # firmware chua do pin, gui 0
                     "flags": flags,
-                    "src_addr": self._SRC_ADDRS.get(node.id, "0x029C"),
+                    "src_addr": self._SRC_ADDR_N,
                     "relay_cnt": relay_cnt,
                     "hop": node.hop,
+                    # RSSI/LQI cua chang cuoi N -> GW (giong JSON cua gateway)
+                    "rssi": random.randint(-66, -52),
+                    "lqi": random.randint(70, 140),
                     "dup": 0,
                 }
                 self._on_message(pkt, time.time())

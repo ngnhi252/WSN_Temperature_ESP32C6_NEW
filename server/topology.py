@@ -61,9 +61,9 @@ class NodeDef:
 TOPOLOGY_LIST: List[NodeDef] = [
     NodeDef(0, "GW", None, 0, 0, "coordinator", None, None, "#38bdf8"),
     NodeDef(3, "N", 0, 1, 1, "router", 18.0, 30.0, "#60a5fa"),
-    NodeDef(1, "N1", 3, 2, 2, "router", 2.0, 8.0, "#34d399"),
+    NodeDef(1, "N1", 3, 2, 2, "router", 18.0, 30.0, "#34d399"),
     NodeDef(2, "N2", 3, 2, 2, "router", 18.0, 25.0, "#fbbf24"),
-    NodeDef(5, "N1.1", 1, 3, 3, "end_device", 2.0, 8.0, "#a78bfa"),
+    NodeDef(5, "N1.1", 1, 3, 3, "end_device", 18.0, 30.0, "#a78bfa"),
     NodeDef(6, "N2.1", 2, 3, 3, "end_device", 18.0, 25.0, "#fb7185"),
 ]
 
