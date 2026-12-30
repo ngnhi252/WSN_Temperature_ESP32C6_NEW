@@ -1005,6 +1005,17 @@
     if (n.temp_low_c == null || n.temp_high_c == null) return "";
     return hasLowLimit(n) ? `${n.temp_low_c}–${n.temp_high_c} °C` : `≤ ${n.temp_high_c} °C`;
   }
+  function alarmRuleText(n) {
+    if (n.temp_low_c == null || n.temp_high_c == null) return "Không đặt ngưỡng";
+    return hasLowLimit(n)
+      ? `ALARM khi < ${n.temp_low_c} hoặc > ${n.temp_high_c} °C`
+      : `ALARM khi > ${n.temp_high_c} °C`;
+  }
+  // Mạch báo ALARM dù nhiệt độ đã nằm sâu trong ngưỡng (hysteresis 1 °C): node còn firmware ngưỡng cũ
+  function thresholdMismatch(n) {
+    if (!n.alarm || n.sensor_ok === false || n.temp == null || n.temp_low_c == null || n.temp_high_c == null) return false;
+    return n.temp >= n.temp_low_c + 1 && n.temp <= n.temp_high_c - 1;
+  }
 
   // Nguồn dữ liệu còn sống không: server + (cổng gateway hoặc giả lập)
   function linkLost() {
@@ -1138,9 +1149,10 @@
         <div class="temp-bar-wrap">
           <div class="temp-bar"><div class="temp-bar-fill" style="width:${pct}%;background:${barColor}"></div></div>
           <div class="temp-range-label">
-            <span>${rangeText(n) ? `Ngưỡng: ${rangeText(n)}` : "Không đặt ngưỡng"}</span>
+            <span>${alarmRuleText(n)}</span>
             <span>${fmtAgo(n.last_seen_epoch)}</span>
           </div>
+          ${thresholdMismatch(n) ? `<div class="threshold-note">Ngưỡng trên mạch khác dashboard, cần nạp lại firmware ${n.name}</div>` : ""}
         </div>
         <div class="node-meta">
           <div>SEQ: <strong>${n.seq ?? "—"}</strong></div>

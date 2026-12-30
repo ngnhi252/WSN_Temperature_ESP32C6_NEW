@@ -8,6 +8,7 @@
 #include "nvs_flash.h"
 #include "esp_zigbee_core.h"
 #include "aps/esp_zigbee_aps.h"
+#include "esp_ieee802154.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "WSN_ZB";
@@ -193,6 +194,7 @@ static void on_network_ready(const char *why)
 {
     s_joined = true;
     ESP_LOGI(TAG, "%s. PAN ID: 0x%04hx, Short Addr: 0x%04hx", why, esp_zb_get_pan_id(), esp_zb_get_short_address());
+    ESP_LOGI(TAG, "Cong suat phat: %d dBm, kenh %d", esp_ieee802154_get_txpower(), WSN_ZIGBEE_CHANNEL);
     if (s_cfg.role != WSN_ROLE_END_DEVICE) {
         open_join_window_cb(0);
     }

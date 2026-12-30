@@ -23,6 +23,12 @@ typedef struct {
 void wsn_alarm_init(wsn_alarm_t *a, float low, float high, float hyst);
 bool wsn_alarm_update(wsn_alarm_t *a, float temp_c);   // tra ve trang thai canh bao sau khi cap nhat
 
+/* Da vuot nguong nhung chua du so lan de ALARM: nen do lai som */
+static inline bool wsn_alarm_pending(const wsn_alarm_t *a)
+{
+    return !a->active && a->exceed_count > 0;
+}
+
 #ifdef __cplusplus
 }
 #endif

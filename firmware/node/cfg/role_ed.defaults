@@ -1,4 +1,2 @@
 CONFIG_ZB_ZED=y
-# Deep sleep giua hai lan gui cho N1.1, N2.1 (chu ky = WSN_PERIOD_S trong wsn_topology.h).
-# Tat: doi dong duoi thanh "# CONFIG_WSN_DEEP_SLEEP is not set" roi nap lai N1.1, N2.1
-CONFIG_WSN_DEEP_SLEEP=y
+# Deep sleep tu bat khi WSN_PERIOD_S >= 30 (wsn_topology.h), khong can cau hinh o day

@@ -8,13 +8,17 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
-#if CONFIG_WSN_DEEP_SLEEP
+#include "wsn_protocol.h"
+#include "wsn_topology.h"
+/* Deep sleep chi co o End Device (N1.1, N2.1) va tu bat theo chu ky, khong can sua cfg */
+#if defined(CONFIG_ZB_ZED) && (WSN_PERIOD_S >= WSN_SLEEP_MIN_PERIOD_S)
+#define USE_DEEP_SLEEP  1
 #include <string.h>
 #include "esp_sleep.h"
 #include "esp_attr.h"
+#else
+#define USE_DEEP_SLEEP  0
 #endif
-#include "wsn_protocol.h"
-#include "wsn_topology.h"
 #include "wsn_alarm.h"
 #include "wsn_sensor.h"
 #include "wsn_zb.h"
@@ -85,7 +89,16 @@ static void measure_send(uint16_t parent, uint16_t seq, uint32_t ts_ms, wsn_alar
     wait_ack_print_rtt(pkt.seq, t0_us);
 }
 
-#if CONFIG_WSN_DEEP_SLEEP
+/* Giay toi lan do ke tiep: binh thuong = chu ky; vua vuot nguong lan dau thi do lai som de xac nhan ALARM */
+static uint32_t next_period_s(const wsn_alarm_t *alarm)
+{
+    if (wsn_alarm_pending(alarm) && s_me->period_s > WSN_ALARM_RECHECK_S) {
+        return WSN_ALARM_RECHECK_S;
+    }
+    return s_me->period_s;
+}
+
+#if USE_DEEP_SLEEP
 #define RTC_MAGIC       0x57534E31u     /* "WSN1": s_rtc da duoc khoi tao */
 #define JOIN_WAIT_S     15              /* thuc day ma qua 15 s chua vao mang thi ngu tiep */
 
@@ -121,7 +134,7 @@ static void deep_sleep_cycle(uint16_t parent)
     }
 
     int64_t awake_ms = esp_timer_get_time() / 1000;
-    int64_t sleep_ms = (int64_t)s_me->period_s * 1000 - awake_ms;
+    int64_t sleep_ms = (int64_t)next_period_s(&s_rtc.alarm) * 1000 - awake_ms;
     if (sleep_ms < 1000) {
         sleep_ms = 1000;
     }
@@ -152,6 +165,7 @@ void app_main(void)
     }
     ESP_LOGI(TAG, "Nut %s (id=%u), cha %s = 0x%04x, chu ky %u s",
              me->name, me->id, wsn_topo_name(me->parent_id), parent, me->period_s);
+    ESP_LOGI(TAG, "Deep sleep: %s", USE_DEEP_SLEEP ? "BAT" : "tat");
 
     s_ack_queue = xQueueCreate(4, sizeof(ack_evt_t));
     if (s_ack_queue == NULL) {
@@ -166,8 +180,8 @@ void app_main(void)
     wsn_sensor_init(CONFIG_WSN_DHT_GPIO);
     wsn_zb_start(&zb);
 
-#if CONFIG_WSN_DEEP_SLEEP
-    deep_sleep_cycle(parent);               /* chi End Device (Kconfig: depends on ZB_ZED) */
+#if USE_DEEP_SLEEP
+    deep_sleep_cycle(parent);
 #endif
 
     vTaskDelay(pdMS_TO_TICKS(6000));        /* cho DHT11 on dinh va Zigbee vao mang */
@@ -180,7 +194,7 @@ void app_main(void)
     TickType_t last_wake = xTaskGetTickCount();
     while (1) {
         /* vTaskDelayUntil: chu ky khong bi troi them thoi gian doc cam bien */
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS((uint32_t)me->period_s * 1000));
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(next_period_s(&alarm) * 1000));
         if (!wsn_zb_is_joined()) {
             continue;
         }

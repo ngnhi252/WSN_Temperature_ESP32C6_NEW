@@ -73,7 +73,7 @@ Các vấn đề quan sát được:
 
 - **Relay chờ 50 ms trước khi chuyển tiếp** (`RELAY_TX_DELAY_MS`). Log 30/12: 74/96 gói N1 và 78/95 ACK của N1 bị trễ khoảng 3 s khi N chuyển hộ; gửi trực tiếp thì nhanh. **Chưa thử trên mạch.**
 - **Ngưỡng ALARM theo mục 3.7:** N 18–40, N1 18–30, N1.1 18–26, N2 ≤ 35, N2.1 ≤ 45 °C. Không có mức WARN.
-- **Chu kỳ gửi** nằm ở một chỗ, `WSN_PERIOD_S`: T1–T5, T8 là 5 s; T6 là 3 s; T7 là 30 s và 120 s.
+- **Chu kỳ gửi** nằm ở một chỗ, `WSN_PERIOD_S`: T1–T5 là 5 s; T6 là 3 s; T7 là 30 s và 120 s; T8 và vận hành là 30 s. Từ 30 s trở lên N1.1, N2.1 tự deep sleep.
 - **T6:** gateway quét mỗi 0,5 s, báo OFFLINE sau 14–14,5 s kể từ gói cuối (mục tiêu < 15 s).
 - **Kết luận theo báo cáo** (`tieu_chi.py`): chỉ T2, T3 xét PDR và RTT, cần ≥ 100 gói và ≥ 100 mẫu RTT.
 
@@ -109,7 +109,7 @@ Dashboard FastAPI được chép vào và sửa cho khớp firmware (ngưỡng, 
 - **Phần cứng:** đo dòng bằng đồng hồ vạn năng, điện trở shunt hoặc INA219 ở các trạng thái active, TX, RX và sleep.
 - **Firmware (tùy chọn):** in mốc thời gian thức và ngủ mỗi chu kỳ để tính dòng trung bình:
   `I_tb = (I_active·t_active + I_sleep·t_sleep) / T`.
-- **Thử deep sleep trên mạch:** bật `CONFIG_WSN_DEEP_SLEEP=y` trong `cfg/role_ed.defaults`, build lại N1.1 và N2.1.
+- **Thử deep sleep trên mạch:** đặt `WSN_PERIOD_S` = 30 rồi nạp lại gateway và các node; N1.1, N2.1 tự ngủ (log in `Deep sleep: BAT`).
 - **So sánh 2 chu kỳ:** 30 s và 120 s. Sửa `WSN_PERIOD_S` trong `wsn_topology.h` rồi build lại cả gateway và node.
 
 ### 3.4 Phần cứng và bố trí

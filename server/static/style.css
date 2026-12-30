@@ -1143,3 +1143,5 @@ body.density-compact .chart-canvas-wrap {
     padding: 12px 14px 24px;
   }
 }
+
+.threshold-note { margin-top: 4px; font-size: 11px; color: #b45309; }

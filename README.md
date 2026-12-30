@@ -5,7 +5,7 @@ Firmware ESP-IDF (ESP32-C6) cho mạng cảm biến nhiệt độ Zigbee:
 - Một **gateway** đóng vai Coordinator.
 - Năm **node** đọc DHT11. Node Router vừa gửi số đo của chính nó, vừa chuyển tiếp (relay) packet của các node con lên node cha.
 - Gateway in mỗi packet nhận được thành một dòng JSON qua UART và trả **APP_ACK** về node nguồn. Node nguồn đo RTT và in ra log dạng `RTT_CSV`.
-- End Device (N1.1, N2.1) có thể bật deep sleep giữa hai lần gửi (`CONFIG_WSN_DEEP_SLEEP`, mặc định tắt).
+- End Device (N1.1, N2.1) tự deep sleep giữa hai lần gửi khi `WSN_PERIOD_S` ≥ 30 s; chu kỳ ngắn hơn thì luôn thức.
 - Chi tiết thay đổi so với bản gốc `45c69d6`: xem `note_log.md`.
 - **Dashboard web `server/`** (FastAPI + WebSocket + SQLite) là chương trình duy nhất cần chạy khi đo T1–T8: đọc cổng gateway và cổng từng node, tính PDR/RTT, tự lưu mỗi lần đo vào một thư mục trong `wsn_logs/` (mục 7 và 10).
 - `wsn_node.py` là logger dòng lệnh cũ, giữ lại để dự phòng (mục 7.6).
@@ -31,10 +31,10 @@ wsn_temperature_new/
 │   │   └── sdkconfig.defaults      # esp32c6, Zigbee ZCZR, radio native
 │   └── node/                       # Project ESP-IDF dùng chung cho mọi node
 │       ├── main/main.c             # Vòng lặp đo – đóng gói – gửi – chờ APP_ACK (RTT); deep sleep cho ED
-│       ├── main/Kconfig.projbuild  # WSN_NODE_ID, WSN_PARENT_ADDR, WSN_DHT_GPIO, WSN_DEEP_SLEEP
+│       ├── main/Kconfig.projbuild  # WSN_NODE_ID, WSN_PARENT_ADDR, WSN_DHT_GPIO
 │       ├── cfg/<node>.defaults     # ID và short address cha của từng node
 │       ├── cfg/role_router.defaults# CONFIG_ZB_ZCZR=y
-│       ├── cfg/role_ed.defaults    # CONFIG_ZB_ZED=y, CONFIG_WSN_DEEP_SLEEP (mặc định tắt)
+│       ├── cfg/role_ed.defaults    # CONFIG_ZB_ZED=y
 │       ├── partitions.csv
 │       └── sdkconfig.defaults
 ├── server/                         # Dashboard FastAPI cho T1–T8 (chạy bằng tools/run_dashboard.ps1)
@@ -214,7 +214,7 @@ FA 47 03 00 → ts      = 0x000347FA = 215034 ms (node đã chạy ~3,6 phút)
 2. Xác định địa chỉ cha. Nếu cha là GW thì dùng `0x0000`; nếu không thì dùng `CONFIG_WSN_PARENT_ADDR`.
 3. Tạo hàng đợi ACK. Đăng ký `on_rx` của `main.c`: APP_ACK của chính node thì đưa vào hàng đợi ACK, các gói khác chuyển cho `wsn_relay_on_rx()` nếu node có con (khi đó gọi `wsn_relay_start()` trước).
 4. Gọi `wsn_sensor_init()`, sau đó `wsn_zb_start()`.
-5. Nếu bật `CONFIG_WSN_DEEP_SLEEP` (chỉ End Device): chạy `deep_sleep_cycle()` và không bao giờ tới bước 6 (xem mục 6.5).
+5. Nếu là End Device và `WSN_PERIOD_S` ≥ 30: chạy `deep_sleep_cycle()` và không bao giờ tới bước 6 (xem mục 6.5).
 6. Chờ 6 s rồi gọi `wsn_sensor_probe()` để thử đọc cảm biến một lần lúc khởi động.
 7. Vòng lặp vô hạn, mỗi vòng:
    - `vTaskDelayUntil(period_s)`.
@@ -366,7 +366,7 @@ Các component này được cả gateway và node dùng chung. Nhờ vậy, nh�
 | File | Mục đích | Tác dụng |
 |---|---|---|
 | `main/main.c` | **Một firmware chung cho cả 5 node.** Không phải duy trì 5 bản code riêng. | Đọc ID node từ cấu hình, tự suy ra vai trò và cha. Nếu node có con thì bật relay. Chạy vòng lặp đo → cảnh báo → đóng gói → gửi → chờ APP_ACK, in `RTT_CSV`. End Device có thể chạy chế độ deep sleep. |
-| `main/Kconfig.projbuild` | Tạo các **tham số cấu hình** để mỗi node khác nhau mà không phải sửa code. | Định nghĩa `WSN_NODE_ID`, `WSN_PARENT_ADDR`, `WSN_DHT_GPIO`, `WSN_DEEP_SLEEP` (chỉ hiện khi build End Device) cùng giá trị mặc định. Chu kỳ gửi **không** nằm ở đây mà ở cột `period_s` của `wsn_topology.c`. |
+| `main/Kconfig.projbuild` | Tạo các **tham số cấu hình** để mỗi node khác nhau mà không phải sửa code. | Định nghĩa `WSN_NODE_ID`, `WSN_PARENT_ADDR`, `WSN_DHT_GPIO` cùng giá trị mặc định. Chu kỳ gửi **không** nằm ở đây mà ở cột `period_s` của `wsn_topology.c`. |
 | `cfg/n.defaults` … `cfg/n2_1.defaults` | Phần **"căn cước"** của từng board. | Gán ID và short address của cha cho từng node. |
 | `cfg/role_router.defaults`, `cfg/role_ed.defaults` | Thư viện Zigbee cho Router và cho End Device là **hai bản build khác nhau**. | Chọn `CONFIG_ZB_ZCZR` hoặc `CONFIG_ZB_ZED`. `role_ed.defaults` còn chứa dòng bật/tắt deep sleep (mặc định tắt). |
 | `sdkconfig.defaults` | Cấu hình chung cho mọi node. | Chip esp32c6, bật Zigbee, radio native, bảng partition tùy chỉnh. |
@@ -638,7 +638,7 @@ app_main()
   tạo hàng đợi ACK (4 phần tử)
   ◆ có node con ──► wsn_relay_start()
   on_rx = on_rx của main.c ; wsn_sensor_init(GPIO) ──► wsn_zb_start()
-  ◆ CONFIG_WSN_DEEP_SLEEP ──► deep_sleep_cycle() (không trở về, xem mục 6.5)
+  ◆ End Device, chu kỳ ≥ 30 s ──► deep_sleep_cycle() (không trở về, xem mục 6.5)
   chờ 6 s ──► wsn_sensor_probe()
   wsn_alarm_init(low, high, 1 °C) ; seq = 0
   ↺ mãi mãi:
@@ -771,7 +771,7 @@ quay về thư mục ban đầu
 | Thời gian chờ APP_ACK | 2 s | `ACK_WAIT_MS` – `node/main/main.c` |
 | Hàng đợi gửi chung / hàng đợi ACK ở node | 16 / 4 phần tử | `TX_QUEUE_LEN` – `wsn_zb.c`; `node/main/main.c` |
 | Bộ nhớ chống trùng / cửa sổ chống trùng | 16 seq / 60 s | `wsn_relay.c` |
-| Deep sleep (chỉ End Device) | tắt | `CONFIG_WSN_DEEP_SLEEP` – `cfg/role_ed.defaults`; chờ vào mạng tối đa 15 s (`JOIN_WAIT_S` – `node/main/main.c`) |
+| Deep sleep (chỉ End Device) | bật khi chu kỳ ≥ 30 s | `WSN_SLEEP_MIN_PERIOD_S` – `wsn_topology.h`; chờ vào mạng tối đa 15 s (`JOIN_WAIT_S` – `node/main/main.c`) |
 | Cửa sổ permit-join | mở 180 s, mở lại mỗi 150 s | `wsn_zb.c` (chỉ Coordinator/Router) |
 | `max_children` (ZC/ZR) | 10 | `wsn_zb.c` |
 | ED timeout / keep-alive | 64 phút / 3000 ms | `wsn_zb.c` |
@@ -857,7 +857,7 @@ Script lần lượt làm các việc sau:
 
 Muốn đổi chân GPIO cho một node, thêm `CONFIG_WSN_DHT_GPIO=<n>` vào `cfg/<node>.defaults`. Muốn đổi cho tất cả node thì thêm vào `firmware/node/sdkconfig.defaults`.
 
-Muốn đổi **chu kỳ gửi**, sửa `WSN_PERIOD_S` trong `components/wsn_topology/include/wsn_topology.h` (T1–T5, T8: 5; T6: 3; T7: 30 rồi 120), rồi build và nạp lại **mọi node đang dùng và gateway** (gateway dùng cùng giá trị để tính timeout offline). Chu kỳ phải lớn hơn thời gian một vòng: đọc DHT11 (tới ~3,4 s khi lỗi) + chờ ACK (tới 2 s).
+Muốn đổi **chu kỳ gửi**, sửa `WSN_PERIOD_S` trong `components/wsn_topology/include/wsn_topology.h` (T1–T5: 5; T6: 3; T7: 30 rồi 120; T8 và vận hành: 30), rồi build và nạp lại **mọi node đang dùng và gateway** (gateway dùng cùng giá trị để tính timeout offline). Chu kỳ phải lớn hơn thời gian một vòng: đọc DHT11 (tới ~3,4 s khi lỗi) + chờ ACK (tới 2 s).
 
 ### 6.3 Log cần để ý trên node
 
@@ -889,21 +889,14 @@ Thông tin mạng được lưu trong flash (`zb_storage`). Nếu xóa flash ho�
 
 ### 6.5 Deep sleep cho End Device (N1.1, N2.1)
 
-Mặc định **tắt**: End Device chạy y như Router (luôn thức, vòng lặp `vTaskDelayUntil`). Router và gateway không bao giờ ngủ (`CONFIG_WSN_DEEP_SLEEP` có `depends on ZB_ZED`, nên chỉ xuất hiện khi build End Device).
-
-Để bật, sửa dòng cuối của `firmware/node/cfg/role_ed.defaults`:
-
-```text
-CONFIG_ZB_ZED=y
-CONFIG_WSN_DEEP_SLEEP=y
-```
-
-rồi build và nạp lại `n1_1`, `n2_1` bằng `tools/build_node.ps1` (script luôn xóa `sdkconfig` cũ nên dòng mới được áp dụng). Khi bật, mỗi chu kỳ `deep_sleep_cycle()` làm:
+Deep sleep **đi theo chu kỳ**, không có tùy chọn riêng: `WSN_PERIOD_S` ≥ 30 (T7, T8, vận hành) thì N1.1, N2.1 ngủ giữa hai lần gửi; ngắn hơn (T1–T6) thì luôn thức như Router. Log lúc khởi động in `Deep sleep: BAT` hoặc `tat`. Router và gateway không bao giờ ngủ. Khi ngủ, mỗi chu kỳ `deep_sleep_cycle()` làm:
 
 1. Thức dậy (timer). Nếu là khởi động nguội (cắm điện, reset) thì xóa trạng thái RTC và chờ 2 s cho DHT11.
 2. Chờ vào lại mạng, tối đa 15 s (`JOIN_WAIT_S`). Quá hạn thì bỏ lần đo này.
 3. `measure_send()`: đo, gửi DATA, chờ APP_ACK tối đa 2 s, in `RTT_CSV`.
 4. Ngủ phần còn lại của chu kỳ: `period_s − thời gian đã thức` (ít nhất 1 s).
+
+Mọi node: khi một lần đo vừa vượt ngưỡng mà chưa ALARM, lần đo kế tiếp diễn ra sau 5 s (`WSN_ALARM_RECHECK_S`) thay vì chờ hết chu kỳ, nên ở chu kỳ 30 s ALARM bật trong khoảng 35 s kể từ lúc nhiệt độ vượt ngưỡng.
 
 `seq`, `ts` (cộng dồn thời gian thức + ngủ) và trạng thái ALARM (kể cả số lần vượt ngưỡng liên tiếp) được giữ trong RTC memory (`RTC_DATA_ATTR rtc_state_t s_rtc`), nên logger không coi mỗi lần thức là node reset.
 
@@ -1083,7 +1076,7 @@ Nếu `0 < tx < 100`, cột `ghi_chu` có thêm "mau duoi 100 goi".
 | Cây mạng, ID, vai trò, ngưỡng nhiệt | `wsn_topology.c` (bảng `s_topo`) và `wsn_topology.h`. Đồng bộ thêm `NODES`/`TOPO_HOP` trong `wsn_node.py`, `TOPOLOGY_LIST` trong `server/topology.py` (dashboard), danh sách `ValidateSet` cùng quy tắc chọn vai trò trong `build_node.ps1`, và các file `cfg/*.defaults`. |
 | Kênh, cluster, định dạng packet, flags | `wsn_protocol.h` (phải build lại **cả** gateway và mọi node). |
 | Chu kỳ gửi | `WSN_PERIOD_S` trong `wsn_topology.h`; nạp lại **cả node lẫn gateway**. |
-| Deep sleep End Device | `CONFIG_WSN_DEEP_SLEEP` trong `cfg/role_ed.defaults` (mục 6.5). |
+| Deep sleep End Device | Tự bật khi `WSN_PERIOD_S` ≥ `WSN_SLEEP_MIN_PERIOD_S` (30 s), mục 6.5. |
 | Thời gian chờ APP_ACK | `ACK_WAIT_MS` – `node/main/main.c`. |
 | Chân DHT11 | `CONFIG_WSN_DHT_GPIO`. |
 | Địa chỉ cha | `firmware/node/cfg/<node>.defaults`. |
@@ -1174,11 +1167,13 @@ Kết quả: `so_lan_offline`, `phat_hien_mat_s` (tuổi gói cuối lúc gatewa
 
 ### T7 – Năng lượng
 
-Đo dòng bằng đồng hồ, điện trở shunt hoặc INA219 nối vào nguồn của board (không cấp qua USB khi đo). Thời gian thức mỗi chu kỳ lấy từ dòng `Deep sleep .. ms (thuc .. ms)` trong `log_N1_1.txt` khi bật deep sleep (mục 6.5).
+Đo dòng bằng đồng hồ, điện trở shunt hoặc INA219 nối vào nguồn của board (không cấp qua USB khi đo). Thời gian thức mỗi chu kỳ lấy từ dòng `Deep sleep .. ms (thuc .. ms)` trong `log_N1_1.txt` (mục 6.5).
 
-Dòng trung bình `I_tb = (I_thuc · t_thuc + I_ngu · t_ngu) / T`, tuổi thọ ≈ dung lượng pin (mAh) / `I_tb`. So sánh 2 chu kỳ 30 s và 120 s bằng cách sửa `WSN_PERIOD_S` trong `wsn_topology.h`, rồi nạp lại **cả N1.1 và gateway**.
+Dòng trung bình `I_tb = (I_thuc · t_thuc + I_ngu · t_ngu) / T`, tuổi thọ ≈ dung lượng pin (mAh) / `I_tb`. So sánh 2 chu kỳ 30 s và 120 s bằng cách sửa `WSN_PERIOD_S` trong `wsn_topology.h`, rồi nạp lại **mọi node đang dùng và gateway**. Đo dòng ở N1.1.
 
 ### T8 – Tích hợp và dashboard
+
+Đặt `WSN_PERIOD_S` = 30, nạp lại gateway và 5 node (N1.1, N2.1 tự deep sleep), chạy ít nhất 30 phút.
 
 Cần kiểm tra:
 
@@ -1186,7 +1181,7 @@ Cần kiểm tra:
 - Rút cáp gateway: mọi node mờ đi và hiện "MẤT KẾT NỐI". Cắm lại: node chỉ ONLINE khi có gói mới.
 - Sơ đồ cây: gói của N1.1/N2.1 chạy qua N1/N2 rồi N (2-hop trở lên).
 - Biểu đồ lịch sử: bấm tên một node để thấy dải ngưỡng của node đó.
-- Ngưỡng: làm ấm DHT11 của N2 (ngưỡng 25 °C). Dashboard chỉ báo CẢNH BÁO khi firmware đặt bit ALARM, tức sau 2 lần đo liên tiếp vượt ngưỡng; tắt khi về trong `[low+1, high−1]`.
+- Ngưỡng: làm nóng DHT11 của N2.1 quá 45 °C và N2 quá 35 °C, làm mát N1.1 dưới 18 °C. Dashboard chỉ báo CẢNH BÁO khi firmware đặt bit ALARM, tức sau 2 lần đo liên tiếp vượt ngưỡng; tắt khi về trong `[low+1, high−1]`.
 - Export: nút **Telemetry CSV** (toàn bộ lịch sử trong SQLite, có `rssi`, `lqi`, `rtt_ms`) và **Summary CSV** (thống kê đang hiện trên web).
 
 Dữ liệu dashboard lưu ở `server/data/wsn_dashboard.db`. Token Blynk (nếu dùng) nằm trong `server/data/blynk_config.json`; cả thư mục này bị `.gitignore`.
