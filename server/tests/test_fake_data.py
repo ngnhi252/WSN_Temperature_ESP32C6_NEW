@@ -499,6 +499,106 @@ class TestPhienDo(FakeCase):
         self.assertEqual(http_error(f"{self.s.url}/api/sessions/{a['session_id']}/files/session.json"), 404)
 
 
+class TestT6(FakeCase):
+    def mark(self, moc, relay_id=None):
+        return self.s.post("/api/measure/t6", {"moc": moc, "relay_id": relay_id})["measure"]["active"]
+
+    def beat(self, *ids):
+        """Moi node gui mot goi."""
+        for i in ids:
+            self.sent += 1
+            self.feed("GW", tel(i, self.sent, self.sent))
+        self.drained()
+
+    def offline(self, *ids):
+        names = {3: "N", 1: "N1", 2: "N2", 5: "N1.1", 6: "N2.1"}
+        for i in ids:
+            self.feed("GW", node_status(i, names[i], "offline", "data_timeout", 14200))
+        self.drained()
+
+    def test_ngat_relay_nhieu_lan(self):
+        t6_url = self.s.url + "/api/measure/t6"
+        self.connect(GW="GW")
+        self.assertEqual(http_error(t6_url, {"moc": "rut_nguon", "relay_id": 1}), 409)  # chua do
+        self.s.start(test="T3")
+        self.assertEqual(http_error(t6_url, {"moc": "rut_nguon", "relay_id": 1}), 409)  # khong phai T6
+        self.assertFalse(os.path.exists(os.path.join(self.s.finish()["dir"], "t6_ket_qua.csv")))
+
+        act = self.s.start(test="T6", scenario="tat_N1", node_ids=[1])
+        self.beat(3, 1, 5, 2, 6)
+        self.assertEqual(http_error(t6_url, {"moc": "cam_lai"}), 409)  # chua rut
+        self.assertEqual(http_error(t6_url, {"moc": "rut_nguon", "relay_id": 5}), 400)  # N1.1 khong phai relay
+
+        # lan 1: ngat N1
+        t_cut = time.time()
+        self.assertEqual(self.mark("rut_nguon", 1)["t6_dang_ngat"], 1)
+        self.beat(3, 2, 6)
+        time.sleep(0.4)
+        self.offline(1)
+        time.sleep(0.3)
+        self.offline(5)
+        t_plug = time.time()
+        self.assertIsNone(self.mark("cam_lai")["t6_dang_ngat"])
+        time.sleep(0.3)
+        self.beat(3, 1)
+        time.sleep(0.3)
+        self.beat(5, 1, 5)
+        # lan 2: ngat N, moi node deu mat; N1.1 chua kip ve
+        self.mark("rut_nguon", 3)
+        self.offline(3, 1, 2, 5, 6)
+        live = self.mark("cam_lai")
+        self.beat(3, 1, 2, 6)
+        live = self.s.get("/api/snapshot")["measure"]["active"]["t6_ket_qua"]
+
+        # server tat dot ngot luc nay: mo lai van tinh ra dung ket qua do
+        base2 = os.path.join(self.base, "cuu")
+        shutil.copytree(self.s.logs, os.path.join(base2, "wsn_logs"), ignore=shutil.ignore_patterns(".dashboard.lock"))
+        other = Server(base2)
+        self.addCleanup(other.stop)
+        saved = os.path.join(base2, "wsn_logs", "T6", act["session_id"], "t6_ket_qua.csv")
+
+        last = self.s.finish()
+        self.assertEqual((last["state"], last["t6_ket_qua"]), ("done", live))
+        rows = read_csv(os.path.join(act["dir"], "t6_ket_qua.csv"))
+        self.assertEqual(rows, read_csv(saved))
+        self.assertEqual([(r["lan"], r["relay"], r["node"]) for r in rows],
+                         [("1", "N1", "N1"), ("1", "N1", "N1.1")] + [("2", "N", n) for n in ("N", "N1", "N2", "N1.1", "N2.1")])
+        n1, n11 = rows[:2]
+        first = {r["node_id"]: float(r["pc_epoch"]) for r in reversed(read_csv(os.path.join(act["dir"], "telemetry.csv")))
+                 if t_plug < float(r["pc_epoch"])}
+        off = {r["node_id"]: float(r["pc_epoch"]) for r in reversed(read_csv(os.path.join(act["dir"], "node_status.csv")))}
+        for r in (n1, n11):  # tinh tay tu file tho
+            self.assertAlmostEqual(float(r["phat_hien_s"]), off[r["node_id"]] - t_cut, delta=0.1)
+            self.assertAlmostEqual(float(r["phuc_hoi_s"]), first[r["node_id"]] - t_plug, delta=0.1)
+            self.assertEqual((r["phat_hien_muc_tieu_s"], r["ghi_chu"]), ("< 15", ""))
+        self.assertGreater(float(n11["phat_hien_s"]), float(n1["phat_hien_s"]))
+        self.assertGreater(float(n11["phuc_hoi_s"]), float(n1["phuc_hoi_s"]))
+        self.assertEqual((rows[5]["phuc_hoi_s"], rows[5]["ghi_chu"]), ("", "chua nhan goi nao sau khi cam lai"))
+        marks = read_csv(os.path.join(act["dir"], "t6_moc.csv"))
+        self.assertEqual([(m["lan"], m["moc"], m["relay"]) for m in marks],
+                         [("1", "rut_nguon", "N1"), ("1", "cam_lai", "N1"), ("2", "rut_nguon", "N"), ("2", "cam_lai", "N")])
+        self.assertAlmostEqual(float(marks[0]["pc_epoch"]), t_cut, delta=0.1)
+        self.assertEqual([r["ket_qua"] for r in read_csv(os.path.join(act["dir"], "summary.csv"))], ["XEM THOI GIAN"])
+        self.assertIn("phat_hien_s", self.s.get(f"/api/sessions/{act['session_id']}/files/t6_ket_qua.csv"))
+
+    def test_t6_moc_dang_mo_trong_excel(self):
+        self.connect(GW="GW")
+        act = self.s.start(test="T6")
+        self.beat(3, 1, 5)
+        self.mark("rut_nguon", 1)
+        handle = lock_like_excel(os.path.join(act["dir"], "t6_moc.csv"))
+        self.assertIn("t6_moc.csv", self.mark("cam_lai")["write_error"])
+        self.beat(1)
+        self.assertEqual(self.s.finish()["state"], "pending")
+        ctypes.windll.kernel32.CloseHandle(handle)
+        self.assertEqual(self.s.post(f"/api/sessions/{act['session_id']}/retry")["measure"]["last"]["state"], "done")
+        self.assertEqual(len(read_csv(os.path.join(act["dir"], "t6_moc.csv"))), 2)
+        rows = read_csv(os.path.join(act["dir"], "t6_ket_qua.csv"))
+        self.assertEqual([(r["node"], r["ghi_chu"]) for r in rows], [
+            ("N1", "gateway chua bao OFFLINE"),
+            ("N1.1", "gateway chua bao OFFLINE; chua nhan goi nao sau khi cam lai")])
+
+
 def lock_like_excel(path, while_writing=False):
     """Mo file nhu Excel: chuong trinh khac doc duoc nhung khong ghi / doi ten duoc.
 

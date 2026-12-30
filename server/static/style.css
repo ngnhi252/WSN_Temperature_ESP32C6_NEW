@@ -1080,6 +1080,10 @@ body.density-compact .chart-canvas-wrap {
 }
 
 .node-checks,
+.t6-actions {
+  margin-top: 0;
+}
+
 .count-chips {
   display: flex;
   flex-wrap: wrap;

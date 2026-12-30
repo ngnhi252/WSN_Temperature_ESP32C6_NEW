@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WSN Temperature Dashboard · ESP32-C6 Zigbee</title>
-  <link rel="stylesheet" href="/static/style.css?v=6" />
+  <link rel="stylesheet" href="/static/style.css?v=7" />
 </head>
 <body>
   <header class="topbar">
@@ -120,6 +120,15 @@
           <span class="bench-msg" id="measureMsg"></span>
         </div>
         <div class="measure-live hidden" id="measureLive"></div>
+        <div class="measure-live hidden" id="t6Box">
+          <div class="bench-actions t6-actions">
+            <label class="checkbox-inline">Relay <select id="t6Relay"></select></label>
+            <button class="btn btn-danger" id="btnT6Cut">Vừa rút nguồn</button>
+            <button class="btn btn-primary" id="btnT6Plug">Vừa cắm lại</button>
+            <span class="bench-msg" id="t6Msg"></span>
+          </div>
+          <div id="t6Table"></div>
+        </div>
         <div class="measure-live hidden" id="measureResult"></div>
       </div>
     </section>
@@ -343,6 +352,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

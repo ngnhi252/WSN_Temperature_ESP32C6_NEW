@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Literal, Optional, Set
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
@@ -29,6 +29,7 @@ from .measure import MeasureError, MeasureManager
 from .ports import GATEWAY, PortError, PortManager
 from .results import TONG_HOP
 from .stats import NetworkState
+from .t6 import CUT, RELAY_IDS
 from .topology import SENSOR_NODES, TOPOLOGY_LIST
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -49,6 +50,11 @@ class MeasureStartRequest(BaseModel):
     scenario: str = Field(default="", max_length=80)
     distance_m: Optional[float] = Field(default=None, ge=0, le=100000, allow_inf_nan=False)
     node_ids: List[int] = Field(default_factory=list)  # rong = moi node co du lieu
+
+
+class T6MarkRequest(BaseModel):
+    moc: Literal["rut_nguon", "cam_lai"]
+    relay_id: Optional[int] = None  # chi can khi rut nguon
 
 
 class SimulatorToggleRequest(BaseModel):
@@ -368,6 +374,15 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc))
         await broadcast_snapshot()
         return {"measure": st}
+
+    @app.post("/api/measure/t6")
+    def api_measure_t6(req: T6MarkRequest) -> dict:
+        if req.moc == CUT and req.relay_id not in RELAY_IDS:
+            raise HTTPException(status_code=400, detail="Chọn relay N, N1 hoặc N2")
+        try:
+            return {"measure": measure.mark_t6(req.moc, req.relay_id)}
+        except MeasureError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
 
     def find_session(sid: str):
         try:

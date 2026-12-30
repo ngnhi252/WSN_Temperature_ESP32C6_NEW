@@ -52,6 +52,12 @@
     measureMsg: document.getElementById("measureMsg"),
     measureLive: document.getElementById("measureLive"),
     measureResult: document.getElementById("measureResult"),
+    t6Box: document.getElementById("t6Box"),
+    t6Relay: document.getElementById("t6Relay"),
+    btnT6Cut: document.getElementById("btnT6Cut"),
+    btnT6Plug: document.getElementById("btnT6Plug"),
+    t6Msg: document.getElementById("t6Msg"),
+    t6Table: document.getElementById("t6Table"),
     sessionsBody: document.getElementById("sessionsBody"),
     logsDir: document.getElementById("logsDir"),
     btnRefreshPorts: document.getElementById("btnRefreshPorts"),
@@ -601,6 +607,7 @@
     el.measureLive.classList.toggle("hidden", !act);
     if (state.measure.blocked) el.measureMsg.textContent = state.measure.blocked;
     renderMeasureResult();
+    renderT6(act);
     if (!act) return;
 
     const rows = measuredRows();
@@ -618,6 +625,64 @@
       ${allDone ? `<div class="measure-done">Mọi node đã đủ ${TARGET_PACKETS} gói. Có thể bấm “Kết thúc đo”.</div>` : ""}
       ${act.write_error ? `<div class="bench-msg">${esc(act.write_error)}</div>` : ""}`;
   }
+
+  // ---------------- T6: ngắt nguồn relay ----------------
+  function t6TableHtml(rows) {
+    if (!rows || !rows.length) return "";
+    const sec = (v) => (v == null ? "—" : `${v} s`);
+    const time = (v) => (v ? esc(v.slice(11, 19)) : "—");
+    const body = rows
+      .map((r) => `<tr><td>${r.lan}</td><td>${esc(r.relay)}</td><td><strong>${esc(r.node)}</strong></td>
+        <td>${time(r.rut_luc)}</td><td><strong>${sec(r.phat_hien_s)}</strong></td>
+        <td>${time(r.cam_lai_luc)}</td><td><strong>${sec(r.phuc_hoi_s)}</strong></td>
+        <td class="cell-note">${esc(r.ghi_chu)}</td></tr>`)
+      .join("");
+    return `<div class="table-wrap"><table class="pdr-table"><thead><tr><th>Lần ngắt</th><th>Relay</th><th>Node</th>
+      <th>Rút lúc</th><th>Phát hiện (mục tiêu &lt; 15 s)</th><th>Cắm lúc</th><th>Phục hồi</th><th>Ghi chú</th></tr></thead>
+      <tbody>${body}</tbody></table></div>`;
+  }
+
+  // Nút và ô chọn nằm sẵn trong HTML, không vẽ lại mỗi nhịp 2 s để không mất cú bấm
+  function renderT6(act) {
+    const on = Boolean(act && act.test === "T6");
+    el.t6Box.classList.toggle("hidden", !on);
+    if (!on) {
+      el.t6Msg.textContent = "";
+      return;
+    }
+    if (!el.t6Relay.options.length) {
+      el.t6Relay.innerHTML = sensorNodes()
+        .filter((n) => n.role === "router")
+        .map((n) => `<option value="${n.id}">${esc(n.name)}</option>`)
+        .join("");
+    }
+    const cut = act.t6_dang_ngat;
+    el.btnT6Plug.disabled = cut == null;
+    const relay = state.topology.find((n) => n.id === cut);
+    el.btnT6Plug.textContent = relay ? `Vừa cắm lại ${relay.name}` : "Vừa cắm lại";
+    el.t6Table.innerHTML = t6TableHtml(act.t6_ket_qua);
+  }
+
+  async function t6Mark(moc) {
+    el.t6Msg.textContent = "";
+    el.btnT6Cut.disabled = el.btnT6Plug.disabled = true;
+    try {
+      const json = await api("/api/measure/t6", { moc, relay_id: Number(el.t6Relay.value) });
+      state.measure = json.measure;
+    } catch (err) {
+      el.t6Msg.textContent = err.message;
+    }
+    el.btnT6Cut.disabled = false;
+    renderMeasure();
+  }
+
+  el.btnT6Cut.addEventListener("click", () => {
+    const act = state.measure.active;
+    if (act && act.t6_dang_ngat != null
+      && !confirm("Lần ngắt trước chưa bấm “Vừa cắm lại”. Bỏ qua phục hồi của lần đó và bắt đầu lần ngắt mới?")) return;
+    t6Mark("rut_nguon");
+  });
+  el.btnT6Plug.addEventListener("click", () => t6Mark("cam_lai"));
 
   // Nhãn lấy nguyên từ ket_luan() trong tieu_chi.py; ở đây chỉ chọn màu
   function verdictClass(text) {
@@ -660,7 +725,8 @@
       <div>${sessionButtons(last)}</div>
       ${rows ? `<div class="table-wrap"><table class="pdr-table"><thead><tr><th>Node</th><th>Nhận/Phát</th><th>PDR (gói tới gateway)</th>
         <th>RTT TB</th><th>RTT max</th><th>Kết quả</th><th>Ghi chú</th></tr></thead><tbody>${rows}</tbody></table></div>`
-        : "<div>Không nhận được gói nào. Kiểm tra nguồn node, gateway và cổng COM.</div>"}`;
+        : "<div>Không nhận được gói nào. Kiểm tra nguồn node, gateway và cổng COM.</div>"}
+      ${t6TableHtml(last.t6_ket_qua)}`;
   }
 
   // ---------------- Các phiên đã đo ----------------

@@ -17,9 +17,10 @@ import time
 from datetime import datetime
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import results
+from . import results, t6
 from .database import NODE_STATUS_FIELDS, RTT_FIELDS, SESSION_TELEMETRY_FIELDS, WsnDatabase
 from .fileio import write_atomic
+from .topology import TOPOLOGY_BY_ID
 
 log = logging.getLogger("wsn")
 
@@ -76,6 +77,33 @@ class Recorder:
             self._writers[name].writeheader()
             f.flush()
             self._dirty.add(name)
+        self.t6: Optional[t6.T6Tracker] = None
+        if meta["test"] == "T6":
+            self.t6 = t6.T6Tracker()
+            meta["t6_moc"] = []
+
+    def mark_t6(self, kind: str, relay_id: int, now: float) -> None:
+        """Luu gio bam nut vao t6_moc.csv va session.json (de du phong khi file kia dang bi khoa)."""
+        self.t6.on_mark(kind, relay_id, now)
+        row = {
+            "session_id": self.meta["session_id"], "lan": len(self.t6.cycles), "moc": kind,
+            "relay_id": relay_id, "relay": TOPOLOGY_BY_ID[relay_id].name,
+            "pc_time": fmt_time(now), "pc_epoch": now,
+        }
+        self.meta["t6_moc"].append(row)
+        errors = []
+        for name, write in (
+            (META_FILE, lambda: save_meta(self.folder, self.meta)),
+            (t6.MARK_FILE, lambda: results.write_csv(
+                os.path.join(self.folder, t6.MARK_FILE), self.meta["t6_moc"], t6.MARK_FIELDS)),
+        ):
+            try:
+                write()
+            except OSError as exc:
+                errors.append(f"Không ghi được {name}: {exc}")
+                log.error("%s", errors[-1])
+        if errors:
+            self.error = "; ".join(errors) + ". Mốc T6 sẽ được ghi lại khi kết thúc đo."
 
     def _guard(self, name: str, write: Callable) -> None:
         with self._lock:
@@ -280,6 +308,19 @@ class MeasureManager:
         self.last = {**meta, "dir": rec.folder, "summary": summary}
         return self.status()
 
+    def mark_t6(self, kind: str, relay_id: int) -> dict:
+        """Nut "Vua rut nguon" / "Vua cam lai". Lan cam lai luon la cua relay vua rut."""
+        with self.ingest_lock:
+            rec = self.current
+            if rec is None or rec.t6 is None:
+                raise MeasureError("Chỉ dùng được khi đang đo bài T6.")
+            if kind == t6.PLUG:
+                if rec.t6.open_cycle is None:
+                    raise MeasureError("Chưa bấm “Vừa rút nguồn”.")
+                relay_id = rec.t6.open_cycle["relay_id"]
+            rec.mark_t6(kind, relay_id, round(time.time(), 3))
+        return self.status()
+
     def _finish(self, folder: str, meta: dict) -> List[dict]:
         """Ghep RTT, tao summary.csv, noi tong_hop.csv. Buoc nao loi thi phien o trang thai pending."""
         with self._finalize_lock:
@@ -329,7 +370,7 @@ class MeasureManager:
 
     def files(self, folder: str) -> List[str]:
         """Cac file ket qua duoc phep tai ve."""
-        fixed = ["summary.csv", *LIVE_CSV]
+        fixed = ["summary.csv", t6.RESULT_FILE, t6.MARK_FILE, *LIVE_CSV]
         names = os.listdir(folder)
         return [n for n in fixed if n in names] + sorted(n for n in names if re.fullmatch(r"log_[\w\-]+\.txt", n))
 
@@ -346,11 +387,21 @@ class MeasureManager:
     def on_row(self, file_name: str, row: dict) -> None:
         if self.current is not None:
             self.current.write_row(file_name, row)
+            tracker = self.current.t6
+            if tracker is not None and file_name == "telemetry.csv":
+                tracker.on_packet(row["node_id"], row["pc_epoch"])
+            elif tracker is not None and file_name == "node_status.csv":
+                tracker.on_status(row["node_id"], row["status"], row["reason"], row["pc_epoch"])
 
     def status(self) -> dict:
         rec = self.current
+        active = {**rec.meta, "dir": rec.folder, "write_error": rec.error} if rec else None
+        if rec and rec.t6:
+            cycle = rec.t6.open_cycle
+            active["t6_ket_qua"] = rec.t6.rows(rec.meta)
+            active["t6_dang_ngat"] = cycle["relay_id"] if cycle else None
         return {
-            "active": {**rec.meta, "dir": rec.folder, "write_error": rec.error} if rec else None,
+            "active": active,
             "last": self.last,
             "logs_dir": self.logs_dir,
             "blocked": self.blocked,

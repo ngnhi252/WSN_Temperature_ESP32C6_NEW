@@ -14,6 +14,7 @@ from typing import Dict, List, Tuple
 
 from tieu_chi import PDR_TARGET, ket_luan
 
+from . import t6
 from .database import NODE_STATUS_FIELDS, RTT_FIELDS, SESSION_TELEMETRY_FIELDS, WsnDatabase, merge_rtt
 from .fileio import write_atomic
 from .stats import NodeStats, mean, rtt_goal
@@ -74,6 +75,17 @@ def load_session(folder: str, meta: dict, db: WsnDatabase) -> Dict[str, Tuple[Li
         use_db = len(db_rows) > len(rows)
         out[name] = ([{**r, **info} for r in db_rows] if use_db else rows, use_db)
     return out
+
+
+def _t6_marks(folder: str, meta: dict) -> List[dict]:
+    """Cac moc bam nut T6: tu t6_moc.csv hoac session.json, ben nao du hon."""
+    saved = meta.get("t6_moc") or []
+    try:
+        with open(os.path.join(folder, t6.MARK_FILE), newline="", encoding="utf-8-sig", errors="replace") as f:
+            rows = [r for r in csv.DictReader(f) if None not in r.values()]
+    except OSError:
+        rows = []
+    return rows if len(rows) > len(saved) else saved
 
 
 # ---------------- tinh summary ----------------
@@ -252,6 +264,12 @@ def finalize(folder: str, logs_dir: str, meta: dict, db: WsnDatabase) -> List[di
         if from_db:  # file thieu dong (mat dien, dia loi): ghi lai day du tu SQLite
             step(name, lambda rows=rows, name=name, fields=fields: write_csv(
                 os.path.join(folder, name), rows, fields))
+    marks = _t6_marks(folder, meta)
+    if marks:
+        meta["t6_ket_qua"] = t6.replay(marks, telemetry, status).rows(meta)
+        step(t6.MARK_FILE, lambda: write_csv(os.path.join(folder, t6.MARK_FILE), marks, t6.MARK_FIELDS))
+        step(t6.RESULT_FILE, lambda: write_csv(
+            os.path.join(folder, t6.RESULT_FILE), meta["t6_ket_qua"], t6.RESULT_FIELDS))
     step("summary.csv", lambda: write_csv(os.path.join(folder, "summary.csv"), summary, SUMMARY_FIELDS))
     step(TONG_HOP, lambda: append_tong_hop(logs_dir, summary))
     meta["errors"] = errors
