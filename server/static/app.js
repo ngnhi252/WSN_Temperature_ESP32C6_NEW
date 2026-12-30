@@ -509,11 +509,22 @@
     }
   });
 
-  el.btnPortsConnect.addEventListener("click", async () => {
+  const SERVER_LOST = "Mất kết nối server. Kiểm tra cửa sổ PowerShell chạy run_dashboard.ps1 rồi thử lại.";
+
+  function chosenPorts() {
     const chosen = {};
     el.portRows.querySelectorAll("select[data-port-name]").forEach((s) => {
       chosen[s.dataset.portName] = s.value;
     });
+    return chosen;
+  }
+
+  async function connectPorts() {
+    if (!state.wsConnected) {
+      el.portsMsg.textContent = SERVER_LOST;
+      return;
+    }
+    const chosen = chosenPorts();
     if (!Object.values(chosen).some(Boolean)) {
       el.portsMsg.textContent = "Chưa chọn cổng nào.";
       return;
@@ -528,7 +539,9 @@
     } catch (err) {
       el.portsMsg.textContent = err.message;
     }
-  });
+  }
+
+  el.btnPortsConnect.addEventListener("click", connectPorts);
 
   el.btnPortsDisconnect.addEventListener("click", async () => {
     try {
@@ -706,7 +719,26 @@
     renderMeasure();
   }
 
-  el.btnMeasureStart.addEventListener("click", () => {
+  el.btnMeasureStart.addEventListener("click", async () => {
+    if (!state.wsConnected) {
+      el.measureMsg.textContent = SERVER_LOST;
+      return;
+    }
+    // Đã chọn cổng mà chưa bấm "Kết nối": nối luôn rồi mới đo
+    const readers = state.portsStatus.readers || {};
+    const waiting = Object.entries(chosenPorts()).some(([name, port]) => port && (readers[name]?.port !== port
+      || readers[name]?.state === "disconnected"));
+    if (waiting && !state.simulator.enabled) {
+      el.btnMeasureStart.disabled = true;
+      el.measureMsg.textContent = "Đang nối các cổng đã chọn…";
+      await connectPorts();
+      for (let i = 0; i < 30 && state.serial.state === "connecting"; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      el.measureMsg.textContent = "";
+      el.btnMeasureStart.disabled = false;
+      if (el.portsMsg.textContent) return; // lỗi chọn cổng, đã báo ở khung Cổng COM
+    }
     if (state.serial.state !== "connected" && !state.simulator.enabled) {
       if (!confirm("Chưa kết nối được cổng gateway nên sẽ chưa có dữ liệu. Vẫn bắt đầu đo?")) return;
     }
@@ -1543,7 +1575,11 @@
   window.addEventListener("resize", () => drawChart());
 
   // Periodic refresh of "X giây trước" labels
+  let lastTick = Date.now();
   setInterval(() => {
+    // Hộp thoại confirm/alert làm trang đứng yên: đừng tính thời gian đó là mất server
+    if (Date.now() - lastTick > 5000) state.lastMessageAt = Date.now();
+    lastTick = Date.now();
     if (state.nodesById.size) renderNodeCards();
     // Server gửi nhịp mỗi 2 s. Im lặng quá 10 s (rút mạng LAN, treo máy) thì coi như mất server
     if (state.wsConnected && Date.now() - state.lastMessageAt > 10000) {
