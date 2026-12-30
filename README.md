@@ -12,6 +12,75 @@ Firmware ESP-IDF (ESP32-C6) cho mạng cảm biến nhiệt độ Zigbee:
 
 ---
 
+## Hướng dẫn nhanh: chạy code để đo T1–T8
+
+Làm lần lượt từ trên xuống. Chi tiết từng bài ở mục 10, lỗi thường gặp ở mục 9.
+
+### Bước 1. Chọn chu kỳ theo bài đo
+
+Chỉ sửa **một số** trong `components/wsn_topology/include/wsn_topology.h`:
+
+```c
+#define WSN_PERIOD_S        5
+```
+
+| Bài | `WSN_PERIOD_S` | N1.1, N2.1 | Báo OFFLINE sau |
+|---|---:|---|---:|
+| T1–T5 | 5 | luôn thức | 20 s |
+| T6 | 3 | luôn thức | 14 s |
+| T8 | 30 | tự deep sleep | 95 s |
+| T7 | 30, rồi 120 | tự deep sleep | 95 s, 365 s |
+
+Nên đo theo thứ tự T1 → T5, T6, T8, T7 để chỉ phải nạp lại 4 lần (5 → 3 → 30 → 120).
+
+### Bước 2. Build và nạp (mỗi lần đổi chu kỳ: nạp gateway và cả 5 node)
+
+Mở **ESP-IDF PowerShell**, đứng ở thư mục gốc của repo. Nạp xong mỗi board thì bấm **Ctrl+]** để thoát monitor rồi sang board kế tiếp.
+
+```powershell
+cd firmware\gateway_coordinator
+idf.py -p COM12 build flash monitor
+cd ..\..
+.\tools\build_node.ps1 n    COM7
+.\tools\build_node.ps1 n1   COM10
+.\tools\build_node.ps1 n2   COM8
+.\tools\build_node.ps1 n1_1 COM11
+.\tools\build_node.ps1 n2_1 COM5
+```
+
+Trong log của node, kiểm tra 3 dòng: `Nut <tên> ... chu ky <số> s` đúng chu kỳ vừa đặt, `Deep sleep: tat` hoặc `BAT` đúng bảng trên, và `Cong suat phat: .. dBm` (chép số này vào mục 10 của báo cáo).
+
+Nếu gateway vừa tạo mạng mới, địa chỉ các node có thể đổi: xem mục 6.4 trước khi nạp N1, N2, N1.1, N2.1.
+
+### Bước 3. Mở dashboard
+
+Đóng hết monitor, rồi chạy ở thư mục gốc của repo:
+
+```powershell
+.\tools\run_dashboard.ps1
+```
+
+Vào `http://127.0.0.1:8000`, chọn cổng COM cho gateway và các node cần đo RTT, bấm **Kết nối**. Lần đầu trên máy mới thì cài Python trước (mục 5).
+
+### Bước 4. Đo
+
+Với mỗi kịch bản: chọn bài, nhập kịch bản và khoảng cách, tích node cần thống kê → **Bắt đầu đo** → chờ đủ → **Kết thúc đo**. File tự lưu vào `wsn_logs/<bài>/<phiên>/`, tổng hợp ở `wsn_logs/tong_hop.csv`.
+
+| Bài | Bật những board nào | Làm gì | Đo bao lâu | Chỉ tiêu trong báo cáo |
+|---|---|---|---|---|
+| T1 | GW và cả 5 node | Đặt DHT11 cạnh nhiệt kế chuẩn, ghi số của nhiệt kế | ≥ 30 mẫu mỗi điểm, 3 vùng nhiệt | ±2 °C; ≤ ±1,0 °C sau bù offset |
+| T2 | GW, N | Tích N, cắm cổng N | 10 phút (≥ 100 gói) | PDR ≥ 95 %, RTT ≤ 300 ms |
+| T3 | GW và cả 5 node | Tích N1, N2, N1.1, N2.1; cắm cổng của cả 5 node để có log từng chặng | 10 phút (≥ 100 gói mỗi node) | 2-hop: PDR ≥ 90 %, RTT ≤ 500 ms; 3-hop: PDR ≥ 90 %, RTT ≤ 600 ms |
+| T4 | Tăng dần: N; +N1; +N2; +N1.1; +N2.1 | Mỗi mức một phiên `tai_1` … `tai_5`; node chưa tới lượt thì tắt nguồn | 10 phút mỗi mức | So sánh PDR, RTT |
+| T5 | GW, N (thêm node của chặng cần khảo sát) | Mỗi vị trí hoặc vật cản một phiên: 3 m, 10 m, qua tường, trong/ngoài tủ | 10 phút mỗi vị trí | So sánh RSSI, LQI, PDR, RTT |
+| T6 | GW và cả 5 node | Rút nguồn relay và bấm **Vừa rút nguồn** cùng lúc; khi đã OFFLINE thì cắm lại và bấm **Vừa cắm lại**. Lần lượt N1, N2, N | 5 lần mỗi relay | Phát hiện < 15 s; ghi thời gian phục hồi |
+| T7 | GW, N, N1, N1.1 | Mắc đồng hồ/INA219 nối tiếp nguồn N1.1; đo dòng thức, TX, RX, ngủ; thời gian thức lấy từ log `Deep sleep .. ms (thuc .. ms)` | Vài chu kỳ ở 30 s, lặp lại ở 120 s | Ghi số đo thật, so sánh 2 chu kỳ |
+| T8 | GW và cả 5 node | Làm nóng N2.1 quá 45 °C, N2 quá 35 °C; làm mát N1.1 dưới 18 °C; xem cảnh báo, lịch sử, xuất CSV, quay video | 30 phút | ALARM đúng ngưỡng, hiển thị ≤ 2 s |
+
+Trước khi đo thật, chạy thử T3 khoảng 10 phút: nếu tỷ lệ mất ACK của N1, N2 vẫn cao thì dừng lại xử lý, chưa đo các bài khác.
+
+---
+
 ## 1. Tổng quan và cấu trúc thư mục
 
 ```text
@@ -1117,7 +1186,7 @@ Chỉ cần dashboard (mục 7). Quy tắc chung:
 |---|---|---|---|---|
 | T1 | `phong_tham_chieu` | — | N | GW |
 | T2 | `1hop` | 3 | N | GW, N |
-| T3 | `2hop` | — | N1 | GW, N, N1 |
+| T3 | `3hop` | — | N1, N2, N1.1, N2.1 | GW và cả 5 node |
 | T4 | `tai_1` … `tai_5` | — | N, rồi thêm lần lượt N1, N2, N1.1, N2.1 | GW và các node thống kê |
 | T5 | `thang`, `xuyen_tuong` | 2, 5 | N | GW, N |
 | T6 | `tat_N1` | — | N1, N1.1 | GW, N1.1 |
@@ -1132,15 +1201,15 @@ Chỉ cần dashboard (mục 7). Quy tắc chung:
 
 Chờ đủ 100 gói. Xem trong `summary.csv`: `so_goi_phat`, `so_goi_nhan`, `pdr_pct`, `rtt_tb_ms`, `rtt_max_ms`, `so_ack_mat`, `ti_le_ack_mat_pct`, `rssi_tb_dbm`, `lqi_tb`. RTT từng gói nằm trong `rtt.csv` và cột `rtt_ms` của `telemetry.csv`.
 
-### T3 – Truyền 2-hop (N1 → N → GW)
+### T3 – Truyền 2-hop và 3-hop
 
-Bằng chứng tuyến đi qua relay, cùng một `seq`:
+Bằng chứng tuyến đi qua relay, cùng một `seq` (ví dụ 2-hop N1 → N → GW):
 
 - `log_N1.txt` (nguồn): `SEND N1 -> N | seq=..`, `ACK N1 | seq=..`, `RTT_CSV,N1,..`.
 - `log_N.txt` (relay): `RX N1 | seq=.., rssi=.., lqi=..`, `FORWARD 0x0000 | node=N1, seq=.., relay_cnt=1`, `ACK_FWD`.
 - `log_GW.txt` (gateway): JSON có `"name":"N1"`, `"hop":2`, `"relay_cnt":1`.
 
-Muốn thử 3 hop thì chọn node N1.1 và cắm thêm cổng N1.1.
+Tuyến 3-hop (N1.1 → N1 → N → GW) tương tự, có thêm một chặng: `log_N1.txt` ghi `relay_cnt=1`, `log_N.txt` ghi `relay_cnt=2`, gateway có `"hop":3`. Nhánh N2.1 → N2 → N → GW làm giống vậy.
 
 ### T4 – Tải đa nút
 
