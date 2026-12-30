@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional, Set
@@ -15,7 +16,8 @@ from pydantic import BaseModel, Field
 
 from .blynk import BlynkBridge
 from .database import SUMMARY_CSV_FIELDS, TELEMETRY_CSV_FIELDS, WsnDatabase, rows_to_csv_bytes
-from .ingest import DemoSimulator, SerialGatewayReader, list_serial_ports
+from .ingest import DemoSimulator, list_serial_ports, parse_gateway_line, parse_rtt_line
+from .ports import GATEWAY, PortError, PortManager
 from .stats import NetworkState
 from .topology import TOPOLOGY_LIST
 
@@ -24,8 +26,8 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "data", "wsn_dashboard.db")
 
 
-class SerialConnectRequest(BaseModel):
-    port: str = Field(..., min_length=1)
+class PortsRequest(BaseModel):
+    ports: Dict[str, Optional[str]]  # {"GW": "COM12", "N": "COM7", ...}; bo trong = khong cam
     baud: int = Field(default=115200, ge=9600, le=2000000)
 
 
@@ -83,7 +85,7 @@ class ConnectionManager:
 
 
 def create_app(
-    initial_port: Optional[str] = None,
+    initial_ports: Optional[Dict[str, str]] = None,
     initial_baud: int = 115200,
     initial_simulate: bool = False,
     db_path: str = DEFAULT_DB_PATH,
@@ -93,6 +95,7 @@ def create_app(
     db = WsnDatabase(db_path)
     state = NetworkState()
     ws_mgr = ConnectionManager()
+    ingest_lock = threading.RLock()  # moi cong mot luong; xu ly tung dong mot
 
     def on_blynk_status(st: dict) -> None:
         ws_mgr.broadcast_threadsafe({"type": "blynk_status", "data": st})
@@ -141,38 +144,73 @@ def create_app(
                 }
             )
 
-    def on_serial_status(st: dict) -> None:
-        ws_mgr.broadcast_threadsafe({"type": "serial_status", "data": st})
+    def handle_node_line(name: str, line: str, now: float) -> None:
+        sample = parse_rtt_line(line)
+        if sample is None:
+            return
+        rtt_name = sample[0].replace("_", ".")
+        reader = ports.readers.get(name)
+        if reader is not None:
+            reader.count_data()
+            reader.set_warning(
+                None if rtt_name == name else f"cổng này là của {rtt_name}, không phải {name}"
+            )
+
+    def handle_line(name: str, line: str, now: float) -> None:
+        """Mot dong tu mot cong (that hoac gia lap). GW: JSON; node: RTT_CSV."""
+        with ingest_lock:
+            if name != GATEWAY:
+                handle_node_line(name, line, now)
+                return
+            msg = parse_gateway_line(line)
+            if msg is not None:
+                ports.gateway.count_data()
+                handle_incoming(msg, now)
+
+    def on_port_status(_st: dict) -> None:
+        ws_mgr.broadcast_threadsafe({"type": "ports_status", "data": ports.status()})
 
     def on_sim_status(st: dict) -> None:
         ws_mgr.broadcast_threadsafe({"type": "simulator_status", "data": st})
 
-    serial_reader = SerialGatewayReader(handle_incoming, on_serial_status)
-    simulator = DemoSimulator(handle_incoming, on_sim_status)
+    ports = PortManager(
+        os.path.join(os.path.dirname(os.path.abspath(db_path)), "ports.json"),
+        handle_line,
+        on_port_status,
+    )
+    simulator = DemoSimulator(handle_line, on_sim_status)
 
     def build_snapshot() -> dict:
         snap = state.get_snapshot()
         snap["topology"] = [n.to_dict() for n in TOPOLOGY_LIST]
-        snap["serial"] = serial_reader.status()
+        snap["ports_status"] = ports.status()
         snap["simulator"] = simulator.status()
         snap["blynk"] = blynk.status()
         snap["ports"] = list_serial_ports()
         return snap
 
+    async def tick_loop() -> None:
+        """Nhip 2 s: cap nhat so dong tung cong; web khong thay nhip thi biet la mat server."""
+        while True:
+            await asyncio.sleep(2)
+            await ws_mgr.broadcast({"type": "ports_status", "data": ports.status()})
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         ws_mgr.bind_loop(asyncio.get_running_loop())
         blynk.start()
-        if initial_port:
-            serial_reader.connect(initial_port, initial_baud)
+        if initial_ports:
+            ports.apply(initial_ports, initial_baud, keep_saved=True)
         elif initial_simulate:
             simulator.start(interval_s=3.0)
+        ticker = asyncio.create_task(tick_loop())
         try:
             yield
         finally:
+            ticker.cancel()
             blynk.stop()
             simulator.stop()
-            serial_reader.disconnect()
+            ports.disconnect_all()
             db.close()
 
     app = FastAPI(title="WSN Temperature Dashboard Server", version="1.0.0", lifespan=lifespan)
@@ -208,29 +246,29 @@ def create_app(
 
     @app.get("/api/serial/ports")
     async def api_serial_ports() -> dict:
-        return {"ports": list_serial_ports(), "serial": serial_reader.status()}
+        return {"ports": list_serial_ports(), "ports_status": ports.status()}
 
-    @app.post("/api/serial/connect")
-    async def api_serial_connect(req: SerialConnectRequest) -> dict:
-        if simulator.status()["enabled"]:
-            simulator.stop()
-        st = serial_reader.connect(req.port, req.baud)
-        return {"serial": st, "simulator": simulator.status()}
+    @app.post("/api/ports/connect")
+    def api_ports_connect(req: PortsRequest) -> dict:
+        try:
+            if simulator.status()["enabled"]:
+                simulator.stop()
+            return {"ports_status": ports.apply(req.ports, req.baud)}
+        except PortError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
-    @app.post("/api/serial/disconnect")
-    async def api_serial_disconnect() -> dict:
-        st = serial_reader.disconnect()
-        return {"serial": st}
+    @app.post("/api/ports/disconnect")
+    def api_ports_disconnect() -> dict:
+        return {"ports_status": ports.disconnect_all()}
 
     @app.post("/api/simulator/toggle")
-    async def api_simulator_toggle(req: SimulatorToggleRequest) -> dict:
+    def api_simulator_toggle(req: SimulatorToggleRequest) -> dict:
         if req.enabled:
-            if serial_reader.status()["state"] in ("connected", "connecting"):
-                serial_reader.disconnect()
+            ports.disconnect_all()  # khong tron du lieu gia voi du lieu that
             sim = simulator.start(req.interval_s)
         else:
             sim = simulator.stop()
-        return {"simulator": sim, "serial": serial_reader.status()}
+        return {"simulator": sim, "ports_status": ports.status()}
 
     @app.get("/api/blynk/status")
     async def api_blynk_status() -> dict:
@@ -266,7 +304,8 @@ def create_app(
         """HTTP JSON ingest endpoint (compatible with Gateway UART JSON schema)."""
         if payload.get("type") not in ("telemetry", "node_status") or payload.get("node_id") is None:
             raise HTTPException(status_code=400, detail="Payload must include 'type' and 'node_id'")
-        handle_incoming(payload, time.time())
+        with ingest_lock:
+            handle_incoming(payload, time.time())
         return {"ok": True}
 
     @app.get("/api/export/telemetry.csv")

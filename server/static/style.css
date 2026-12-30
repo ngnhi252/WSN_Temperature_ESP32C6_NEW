@@ -987,8 +987,67 @@ body.density-compact .chart-canvas-wrap {
   color: var(--muted);
 }
 
+/* Cong COM + phien do */
+.bench-grid {
+  display: grid;
+  grid-template-columns: minmax(340px, 2fr) 3fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.port-rows {
+  display: grid;
+  gap: 6px;
+}
+
+.port-row {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) 128px;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.84rem;
+}
+
+.port-row label {
+  font-weight: 600;
+}
+
+.port-row select {
+  min-width: 0;
+  width: 100%;
+}
+
+.port-state {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.port-state.ok { color: var(--green); }
+.port-state.wait { color: var(--yellow); }
+.port-state.err { color: var(--red); }
+
+.bench-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.bench-msg {
+  font-size: 0.82rem;
+  color: var(--red);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* Responsive */
 @media (max-width: 1120px) {
+  .bench-grid,
   .split-main,
   .split-bottom {
     grid-template-columns: 1fr;

@@ -6,7 +6,9 @@
     nodesById: new Map(),
     pdr: [],
     events: [],
-    serial: { state: "disconnected", port: null, baud: 115200, error: null },
+    portsStatus: { readers: {}, saved: {} },
+    portChoice: {}, // lựa chọn trên web chưa bấm Kết nối: { GW: "COM12", ... }
+    serial: { state: "disconnected", port: null, baud: 115200, error: null }, // = readers.GW
     simulator: { enabled: false, interval_s: 3 },
     blynk: { enabled: false, has_token: false, state: "disabled", push_ok: 0, push_err: 0, pin_docs: [] },
     ports: [],
@@ -36,9 +38,11 @@
     wsDot: document.getElementById("wsDot"),
     wsStatusText: document.getElementById("wsStatusText"),
     sessionId: document.getElementById("sessionId"),
-    portSelect: document.getElementById("portSelect"),
+    portRows: document.getElementById("portRows"),
+    btnPortsConnect: document.getElementById("btnPortsConnect"),
+    btnPortsDisconnect: document.getElementById("btnPortsDisconnect"),
+    portsMsg: document.getElementById("portsMsg"),
     btnRefreshPorts: document.getElementById("btnRefreshPorts"),
-    btnSerialToggle: document.getElementById("btnSerialToggle"),
     btnSimToggle: document.getElementById("btnSimToggle"),
     btnResetSession: document.getElementById("btnResetSession"),
     serialBanner: document.getElementById("serialBanner"),
@@ -197,6 +201,25 @@
     applyUiPrefs();
   });
 
+  function esc(text) {
+    return String(text ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  }
+
+  // Gọi API JSON; lỗi thì ném Error có nội dung "detail" của server
+  async function api(path, body) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const d = json.detail;
+      throw new Error(typeof d === "string" ? d : d ? JSON.stringify(d) : `HTTP ${res.status}`);
+    }
+    return json;
+  }
+
   function fmtTime(epochSec) {
     const d = new Date(epochSec * 1000);
     return d.toLocaleTimeString("vi-VN", { hour12: false });
@@ -260,7 +283,7 @@
       (snap.nodes || []).forEach((n) => state.nodesById.set(n.node_id, n));
       state.pdr = snap.pdr || [];
       state.events = snap.events || [];
-      state.serial = snap.serial || state.serial;
+      setPortsStatus(snap.ports_status);
       state.simulator = snap.simulator || state.simulator;
       state.blynk = snap.blynk || state.blynk;
       state.ports = snap.ports || [];
@@ -275,8 +298,9 @@
       return;
     }
 
-    if (msg.type === "serial_status") {
-      state.serial = msg.data;
+    if (msg.type === "ports_status") {
+      setPortsStatus(msg.data);
+      renderPorts();
       renderControls();
       renderKpis();
       renderTopology();
@@ -369,42 +393,73 @@
   }
 
   // ---------------- Controls ----------------
-  function renderPorts() {
-    const current = state.serial.port || el.portSelect.value;
-    el.portSelect.innerHTML = `<option value="">-- Chọn cổng COM --</option>`;
-    state.ports.forEach((p) => {
-      const opt = document.createElement("option");
-      opt.value = p.device;
-      opt.textContent = p.description && p.description !== p.device
-        ? `${p.device} — ${p.description}`
-        : p.device;
-      el.portSelect.appendChild(opt);
-    });
-    if (current) {
-      if (![...el.portSelect.options].some((o) => o.value === current)) {
-        const opt = document.createElement("option");
-        opt.value = current;
-        opt.textContent = current;
-        el.portSelect.appendChild(opt);
-      }
-      el.portSelect.value = current;
-    }
+  function setPortsStatus(ps) {
+    if (!ps) return;
+    state.portsStatus = ps;
+    state.serial = (ps.readers || {}).GW || state.serial;
   }
 
-  function renderControls() {
-    const st = state.serial.state;
-    const isBusy = st === "connected" || st === "connecting";
-    el.btnSerialToggle.textContent = isBusy
-      ? `Ngắt ${state.serial.port || "COM"}`
-      : "Kết nối COM";
-    el.btnSerialToggle.className = isBusy ? "btn btn-danger" : "btn btn-primary";
+  const PORT_STATE = {
+    connected: ["ok", "Đang đọc"],
+    connecting: ["wait", "Đang nối…"],
+    error: ["err", "Mất cổng"],
+    disconnected: ["off", "Chưa nối"],
+  };
 
-    if (st === "error" && state.serial.error) {
-      el.serialBanner.textContent = `Lỗi cổng ${state.serial.port || "COM"}: ${state.serial.error} (đang tự thử lại mỗi 2 giây — kiểm tra xem ESP-IDF monitor có đang giữ cổng không)`;
-      el.serialBanner.classList.remove("hidden");
-    } else {
-      el.serialBanner.classList.add("hidden");
+  function renderPorts() {
+    const readers = state.portsStatus.readers || {};
+    const saved = state.portsStatus.saved || {};
+    if (el.portRows.contains(document.activeElement)) {
+      // Đang mở danh sách chọn cổng: chỉ cập nhật cột trạng thái
+      Object.entries(readers).forEach(([name, r]) => {
+        const cell = el.portRows.querySelector(`[data-port-state="${name}"]`);
+        if (cell) cell.outerHTML = portStateHtml(name, r);
+      });
+      return;
     }
+    el.portRows.innerHTML = Object.entries(readers)
+      .map(([name, r]) => {
+        const cur = state.portChoice[name] ?? (r.state !== "disconnected" ? r.port : saved[name]) ?? "";
+        const list = state.ports.map((p) => p.device);
+        if (cur && !list.includes(cur)) list.push(cur);
+        const opts = list
+          .map((dev) => {
+            const p = state.ports.find((x) => x.device === dev);
+            const label = !p ? `${dev} (không thấy)` : p.description !== dev ? `${dev} — ${p.description}` : dev;
+            return `<option value="${esc(dev)}" ${dev === cur ? "selected" : ""}>${esc(label)}</option>`;
+          })
+          .join("");
+        return `<div class="port-row">
+          <label for="port-${esc(name)}">${name === "GW" ? "Gateway" : esc(name)}</label>
+          <select id="port-${esc(name)}" data-port-name="${esc(name)}"><option value="">— để trống —</option>${opts}</select>
+          ${portStateHtml(name, r)}
+        </div>`;
+      })
+      .join("");
+  }
+
+  function portStateHtml(name, r) {
+    const [cls, label] = r.warning ? ["err", "Sai cổng?"] : PORT_STATE[r.state] || PORT_STATE.disconnected;
+    const count = r.state === "connected" ? ` · ${r.lines_rx} dòng` : "";
+    return `<span class="port-state ${cls}" data-port-state="${esc(name)}" title="${esc(r.warning || r.error || "")}">${label}${count}</span>`;
+  }
+
+  el.portRows.addEventListener("change", (e) => {
+    const sel = e.target.closest("select[data-port-name]");
+    if (!sel) return;
+    state.portChoice[sel.dataset.portName] = sel.value;
+    sel.blur();
+  });
+
+  function renderControls() {
+    const problems = Object.entries(state.portsStatus.readers || {}).flatMap(([name, r]) => {
+      const who = name === "GW" ? "gateway" : name;
+      if (r.state === "error") return [`Lỗi cổng ${r.port} (${who}): ${r.error} — đang tự thử lại mỗi 2 giây, kiểm tra cáp và idf monitor.`];
+      if (r.warning) return [`${r.port}: ${r.warning}.`];
+      return [];
+    });
+    el.serialBanner.textContent = problems.join("  ");
+    el.serialBanner.classList.toggle("hidden", !problems.length);
 
     const simOn = Boolean(state.simulator.enabled);
     el.btnSimToggle.textContent = simOn ? "Giả lập: Đang chạy" : "Giả lập: Tắt";
@@ -420,22 +475,34 @@
     }
   });
 
-  el.btnSerialToggle.addEventListener("click", async () => {
-    const st = state.serial.state;
-    if (st === "connected" || st === "connecting") {
-      await fetch("/api/serial/disconnect", { method: "POST" });
-      return;
-    }
-    const port = el.portSelect.value;
-    if (!port) {
-      alert("Vui lòng chọn cổng COM của Gateway trước (vd: COM5).");
-      return;
-    }
-    await fetch("/api/serial/connect", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ port, baud: 115200 }),
+  el.btnPortsConnect.addEventListener("click", async () => {
+    const chosen = {};
+    el.portRows.querySelectorAll("select[data-port-name]").forEach((s) => {
+      chosen[s.dataset.portName] = s.value;
     });
+    if (!Object.values(chosen).some(Boolean)) {
+      el.portsMsg.textContent = "Chưa chọn cổng nào.";
+      return;
+    }
+    try {
+      const json = await api("/api/ports/connect", { ports: chosen });
+      state.portChoice = {};
+      el.portsMsg.textContent = "";
+      setPortsStatus(json.ports_status);
+      renderPorts();
+      renderControls();
+    } catch (err) {
+      el.portsMsg.textContent = err.message;
+    }
+  });
+
+  el.btnPortsDisconnect.addEventListener("click", async () => {
+    try {
+      await api("/api/ports/disconnect");
+      el.portsMsg.textContent = "";
+    } catch (err) {
+      el.portsMsg.textContent = err.message;
+    }
   });
 
   el.btnSimToggle.addEventListener("click", async () => {
@@ -644,7 +711,7 @@
     if (state.simulator.enabled) {
       el.kpiGatewayState.textContent = `Nguồn: Giả lập (${state.simulator.interval_s}s/chu kỳ)`;
     } else if (state.serial.state === "connected") {
-      el.kpiGatewayState.textContent = `Gateway: ${state.serial.port} (${state.serial.json_rx} gói JSON)`;
+      el.kpiGatewayState.textContent = `Gateway: ${state.serial.port} (${state.serial.data_rx} gói JSON)`;
     } else if (state.serial.state === "connecting") {
       el.kpiGatewayState.textContent = `Gateway: Đang kết nối ${state.serial.port}...`;
     } else {

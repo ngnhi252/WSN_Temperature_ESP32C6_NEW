@@ -1,13 +1,15 @@
-"""Gateway USB Serial reader and built-in WSN simulator for testing without hardware."""
+"""Doc cong COM cua gateway va cac node; bo gia lap WSN de thu khong can mach."""
 
 from __future__ import annotations
 
 import json
+import logging
 import math
 import random
+import re
 import threading
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 try:
     import serial
@@ -24,7 +26,9 @@ from .topology import (
     SENSOR_NODES,
 )
 
-MessageCallback = Callable[[dict, float], None]
+log = logging.getLogger("wsn")
+
+LineCallback = Callable[[str, str, float], None]  # (ten cong, dong chu, gio may tinh)
 StatusCallback = Callable[[dict], None]
 
 
@@ -44,11 +48,41 @@ def list_serial_ports() -> List[dict]:
     return ports
 
 
-class SerialGatewayReader:
-    """Background reader thread for ESP32-C6 Gateway Coordinator UART JSON stream."""
+class LineBuffer:
+    """Ghep cac manh readline() bi cat do timeout thanh dong day du (giong wsn_node.py)."""
 
-    def __init__(self, on_message: MessageCallback, on_status: StatusCallback) -> None:
-        self._on_message = on_message
+    def __init__(self) -> None:
+        self.buf = b""
+
+    def feed(self, chunk: bytes) -> Optional[str]:
+        self.buf += chunk
+        if not self.buf.endswith(b"\n") and len(self.buf) < 4096:
+            return None
+        line, self.buf = self.buf, b""
+        return line.decode("utf-8", errors="replace").rstrip("\r\n")
+
+
+def open_port(port: str, baud: int):
+    ser = serial.Serial()
+    ser.port, ser.baudrate, ser.timeout = port, baud, 0.5
+    ser.dtr = False  # khong reset ESP32-C6 khi mo cong
+    ser.rts = False
+    ser.open()
+    return ser
+
+
+class SerialPortReader:
+    """Mot luong doc mot cong COM (gateway hoac node).
+
+    Moi dong doc duoc giao cho on_line(name, text, now). Mat cong thi tu thu lai moi 2 s,
+    khong anh huong cong khac. Dong "### ..." danh dau luc noi / mat cong trong log tho.
+    """
+
+    RETRY_S = 2.0
+
+    def __init__(self, name: str, on_line: LineCallback, on_status: StatusCallback) -> None:
+        self.name = name
+        self._on_line = on_line
         self._on_status = on_status
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -57,110 +91,151 @@ class SerialGatewayReader:
         self._baud: int = 115200
         self._state: str = "disconnected"  # disconnected | connecting | connected | error
         self._last_error: Optional[str] = None
+        self._warning: Optional[str] = None
         self._lines_rx: int = 0
-        self._json_rx: int = 0
+        self._data_rx: int = 0
 
     def status(self) -> dict:
         with self._lock:
             return {
+                "name": self.name,
                 "port": self._port,
                 "baud": self._baud,
                 "state": self._state,
                 "error": self._last_error,
+                "warning": self._warning,
                 "lines_rx": self._lines_rx,
-                "json_rx": self._json_rx,
+                "data_rx": self._data_rx,  # so dong JSON (gateway) hoac RTT_CSV (node)
                 "pyserial_available": serial is not None,
             }
 
+    def is_active(self) -> bool:
+        return self.status()["state"] != "disconnected"
+
+    def count_data(self) -> None:
+        with self._lock:
+            self._data_rx += 1
+
+    def set_warning(self, text: Optional[str]) -> None:
+        with self._lock:
+            changed = self._warning != text
+            self._warning = text
+        if changed:
+            self._on_status(self.status())
+
     def _set_status(self, state: str, error: Optional[str] = None) -> None:
         with self._lock:
+            changed = (self._state, self._last_error) != (state, error)
             self._state = state
             self._last_error = error
-        self._on_status(self.status())
+        if changed:
+            self._on_status(self.status())
 
     def connect(self, port: str, baud: int = 115200) -> dict:
+        port = port.strip()
+        st = self.status()
+        if st["state"] != "disconnected" and st["port"] == port and st["baud"] == int(baud):
+            return st  # dang doc dung cong nay roi: khong ngat
+        self.disconnect()
+        with self._lock:
+            self._port = port
+            self._baud = int(baud)
+            self._lines_rx = 0
+            self._data_rx = 0
+            self._warning = None
         if serial is None:
             self._set_status("error", "Chua cai pyserial (pip install pyserial)")
             return self.status()
-        self.disconnect()
-        with self._lock:
-            self._port = port.strip()
-            self._baud = int(baud)
-            self._lines_rx = 0
-            self._json_rx = 0
-            self._stop_event.clear()
-            self._thread = threading.Thread(
-                target=self._run_loop,
-                name=f"wsn-serial-{self._port}",
-                daemon=True,
-            )
-            self._thread.start()
         self._set_status("connecting", None)
+        # Moi luong co co hieu dung rieng, luong cu khong the song lai khi noi cong moi
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            args=(port, int(baud), self._stop_event),
+            name=f"wsn-serial-{self.name}",
+            daemon=True,
+        )
+        self._thread.start()
         return self.status()
 
     def disconnect(self) -> dict:
         self._stop_event.set()
-        t = None
-        with self._lock:
-            t = self._thread
-            self._thread = None
-        if t is not None and t.is_alive():
+        t, self._thread = self._thread, None
+        if t is not None and t.is_alive() and t is not threading.current_thread():
             t.join(timeout=2.5)
         self._set_status("disconnected", None)
         return self.status()
 
-    def _run_loop(self) -> None:
-        port = self._port
-        baud = self._baud
-        while not self._stop_event.is_set() and port:
+    def _emit(self, text: str) -> None:
+        try:
+            self._on_line(self.name, text, time.time())
+        except Exception:  # loi xu ly mot dong khong duoc lam mat cong
+            log.exception("Loi xu ly dong tu %s: %r", self.name, text[:200])
+
+    def _run_loop(self, port: str, baud: int, stop: threading.Event) -> None:
+        reported = False  # chi ghi "mat ket noi" mot lan cho moi dot mat cong
+        while not stop.is_set():
             ser = None
             try:
-                ser = serial.Serial()
-                ser.port = port
-                ser.baudrate = baud
-                ser.timeout = 0.5
-                # Keep DTR/RTS low so opening COM does not auto-reset ESP32-C6
-                ser.dtr = False
-                ser.rts = False
-                ser.open()
+                ser = open_port(port, baud)
                 ser.reset_input_buffer()
+                if stop.is_set():
+                    break
+                buf = LineBuffer()
+                reported = False
                 self._set_status("connected", None)
-
-                while not self._stop_event.is_set():
-                    raw = ser.readline()
-                    if not raw:
+                self._emit(f"### ket noi {port}")
+                while not stop.is_set():
+                    chunk = ser.readline()
+                    if not chunk:
                         continue
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line:
+                    line = buf.feed(chunk)
+                    if line is None:
                         continue
                     with self._lock:
                         self._lines_rx += 1
-                    idx = line.find("{")
-                    if idx < 0:
-                        continue
-                    try:
-                        msg = json.loads(line[idx:])
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(msg, dict) and msg.get("type") in ("telemetry", "node_status"):
-                        with self._lock:
-                            self._json_rx += 1
-                        self._on_message(msg, time.time())
+                    self._emit(line)
             except Exception as exc:
-                if not self._stop_event.is_set():
-                    self._set_status("error", str(exc))
-                    self._stop_event.wait(2.0)
+                if stop.is_set():
+                    break
+                self._set_status("error", str(exc))
+                if not reported:
+                    reported = True
+                    self._emit(f"### mat ket noi {port}: {exc}")
+                stop.wait(self.RETRY_S)
             finally:
                 if ser is not None:
                     try:
-                        if ser.is_open:
-                            ser.close()
+                        ser.close()
                     except Exception:
                         pass
 
 
+def parse_gateway_line(line: str) -> Optional[dict]:
+    """Tach JSON telemetry / node_status tu mot dong cua gateway."""
+    idx = line.find("{")
+    if idx < 0:
+        return None
+    try:
+        msg = json.loads(line[idx:])
+    except json.JSONDecodeError:
+        return None
+    if isinstance(msg, dict) and msg.get("type") in ("telemetry", "node_status"):
+        return msg
+    return None
+
+
+# Dong node in sau moi goi: RTT_CSV,<ten>,<seq>,<rtt_ms> (-1 = khong nhan ACK trong 2 s)
+RTT_RE = re.compile(r"RTT_CSV,([^,\s]+),(\d+),(-?\d+)")
+
+
+def parse_rtt_line(line: str) -> Optional[Tuple[str, int, int]]:
+    m = RTT_RE.search(line)
+    return (m.group(1), int(m.group(2)), int(m.group(3))) if m else None
+
+
 class DemoSimulator:
-    """Generates realistic Gateway JSON packets for all 5 WSN nodes when testing without boards."""
+    """Sinh dong JSON cua gateway va dong RTT_CSV cua 5 node, di cung duong voi cong that."""
 
     _BASE_TEMPS: Dict[int, float] = {
         3: 24.5,  # N (18..30)
@@ -175,8 +250,8 @@ class DemoSimulator:
     _ALARM_HYST_C = 1.0        # = ALARM_HYST_C trong firmware/node/main/main.c
     _ALARM_CONFIRM_COUNT = 2   # = WSN_ALARM_CONFIRM_COUNT trong wsn_alarm.h
 
-    def __init__(self, on_message: MessageCallback, on_status: StatusCallback) -> None:
-        self._on_message = on_message
+    def __init__(self, on_line: LineCallback, on_status: StatusCallback) -> None:
+        self._on_line = on_line
         self._on_status = on_status
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -216,11 +291,16 @@ class DemoSimulator:
         self._on_status(self.status())
         return self.status()
 
+    def _emit_json(self, msg: dict) -> None:
+        self._on_line("GW", json.dumps(msg), time.time())
+
+    def _emit_rtt(self, node, seq: int, rtt_ms: int) -> None:
+        self._on_line(node.name, f"RTT_CSV,{node.name},{seq},{rtt_ms}", time.time())
+
     def _run(self) -> None:
         # Emit initial online events
-        now = time.time()
         for node in SENSOR_NODES:
-            self._on_message(
+            self._emit_json(
                 {
                     "type": "node_status",
                     "node_id": node.id,
@@ -229,8 +309,7 @@ class DemoSimulator:
                     "status": "online",
                     "reason": "packet_received",
                     "last_seen_age_ms": 0,
-                },
-                now,
+                }
             )
 
         tick = 0
@@ -246,6 +325,7 @@ class DemoSimulator:
                 # Simulate minor realistic packet loss on deeper hops (~1% hop1, ~2.5% hop2, ~4% hop3)
                 drop_prob = 0.01 * node.hop
                 if tick > 2 and random.random() < drop_prob:
+                    self._emit_rtt(node, seq, -1)  # goi mat thi node khong nhan duoc ACK
                     continue
 
                 base = self._BASE_TEMPS.get(node.id, 24.0)
@@ -297,7 +377,10 @@ class DemoSimulator:
                     "lqi": random.randint(70, 140),
                     "dup": 0,
                 }
-                self._on_message(pkt, time.time())
+                self._emit_json(pkt)
+                # RTT ~30 ms moi hop; thinh thoang goi toi noi nhung mat ACK
+                lost_ack = random.random() < 0.005 * node.hop
+                self._emit_rtt(node, seq, -1 if lost_ack else random.randint(28, 45) * node.hop)
                 self._stop_event.wait(0.18)
 
             self._stop_event.wait(self._interval_s)

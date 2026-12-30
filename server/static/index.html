@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WSN Temperature Dashboard · ESP32-C6 Zigbee</title>
-  <link rel="stylesheet" href="/static/style.css?v=4" />
+  <link rel="stylesheet" href="/static/style.css?v=5" />
 </head>
 <body>
   <header class="topbar">
@@ -17,14 +17,6 @@
     </div>
 
     <div class="controls">
-      <div class="control-group serial-group">
-        <select id="portSelect" title="Chọn cổng COM của Gateway">
-          <option value="">-- Chọn cổng COM --</option>
-        </select>
-        <button class="btn btn-icon" id="btnRefreshPorts" title="Làm mới danh sách cổng COM">↻</button>
-        <button class="btn btn-primary" id="btnSerialToggle">Kết nối COM</button>
-      </div>
-
       <button class="btn btn-secondary" id="btnSimToggle" title="Chạy dữ liệu giả lập 5 node để kiểm tra giao diện">Giả lập: Tắt</button>
       <button class="btn btn-secondary" id="btnResetSession" title="Bắt đầu phiên đo PDR mới">Reset phiên</button>
       <a class="btn btn-outline" id="btnExportTel" href="/api/export/telemetry.csv" download>↓ Telemetry CSV</a>
@@ -75,6 +67,24 @@
   <div class="serial-banner hidden" id="serialBanner"></div>
 
   <main class="container">
+    <section class="bench-grid">
+      <div class="panel ports-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Cổng COM</h2>
+            <p class="panel-hint">Node nào không cắm thì để trống · Đóng idf monitor trước khi kết nối</p>
+          </div>
+          <button class="btn btn-icon" id="btnRefreshPorts" title="Làm mới danh sách cổng COM">↻</button>
+        </div>
+        <div class="port-rows" id="portRows"></div>
+        <div class="bench-actions">
+          <button class="btn btn-primary" id="btnPortsConnect">Kết nối</button>
+          <button class="btn btn-secondary" id="btnPortsDisconnect">Ngắt tất cả</button>
+          <span class="bench-msg" id="portsMsg"></span>
+        </div>
+      </div>
+    </section>
+
     <!-- KPI Strip -->
     <section class="kpi-grid">
       <div class="kpi-card">
@@ -271,6 +281,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>
