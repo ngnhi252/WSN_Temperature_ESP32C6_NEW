@@ -16,6 +16,7 @@ from .topology import (
     TOPOLOGY_BY_ID,
     decode_flags,
     get_path_to_gw,
+    range_text,
 )
 
 
@@ -356,7 +357,7 @@ class NetworkState:
                         "alarm",
                         node_id,
                         name,
-                        f"Canh bao nhiet do {name}: {t_str} ngoai nguong [{state['temp_low_c']}..{state['temp_high_c']}°C]",
+                        f"Canh bao nhiet do {name}: {t_str} ngoai nguong {range_text(state['temp_low_c'], state['temp_high_c'])}",
                         pc_time,
                         now,
                     )

@@ -927,12 +927,19 @@
       el.chartHint.textContent = "Hiển thị tất cả node · Di chuột vào biểu đồ để xem chi tiết";
     } else {
       const n = state.nodesById.get(state.selectedNodeId);
-      const range = n && n.temp_low_c !== null ? ` · Vùng an toàn ${n.temp_low_c}–${n.temp_high_c} °C` : "";
+      const range = n && rangeText(n) ? ` · Vùng an toàn ${rangeText(n)}` : "";
       el.chartHint.textContent = `Đang lọc riêng node ${n ? n.name : state.selectedNodeId}${range}`;
     }
   }
 
   // ---------------- Renderers ----------------
+  // N2, N2.1 trong báo cáo chỉ có ngưỡng trên: ngưỡng dưới 0 không hiện
+  const hasLowLimit = (n) => n.temp_low_c > 0;
+  function rangeText(n) {
+    if (n.temp_low_c == null || n.temp_high_c == null) return "";
+    return hasLowLimit(n) ? `${n.temp_low_c}–${n.temp_high_c} °C` : `≤ ${n.temp_high_c} °C`;
+  }
+
   // Nguồn dữ liệu còn sống không: server + (cổng gateway hoặc giả lập)
   function linkLost() {
     return !state.wsConnected || !(state.simulator.enabled || state.serial.state === "connected");
@@ -1035,7 +1042,7 @@
       }
 
       const extraBadges = [];
-      if (n.alarm) extraBadges.push(`<span class="badge badge-alarm">CẢNH BÁO</span>`);
+      if (n.alarm) extraBadges.push(`<span class="badge badge-alarm">ALARM</span>`);
       if (n.sensor_ok === false) extraBadges.push(`<span class="badge badge-err">DHT11 ERR</span>`);
 
       // Temperature progress bar relative to [low - 5 .. high + 5]
@@ -1048,11 +1055,6 @@
         if (n.alarm) barColor = "#f59e0b";
         else barColor = "#22c55e";
       }
-
-      const rangeText =
-        n.temp_low_c !== null && n.temp_high_c !== null
-          ? `Ngưỡng: ${n.temp_low_c}–${n.temp_high_c} °C`
-          : "Không đặt ngưỡng";
 
       card.innerHTML = `
         <div class="node-card-top">
@@ -1070,7 +1072,7 @@
         <div class="temp-bar-wrap">
           <div class="temp-bar"><div class="temp-bar-fill" style="width:${pct}%;background:${barColor}"></div></div>
           <div class="temp-range-label">
-            <span>${rangeText}</span>
+            <span>${rangeText(n) ? `Ngưỡng: ${rangeText(n)}` : "Không đặt ngưỡng"}</span>
             <span>${fmtAgo(n.last_seen_epoch)}</span>
           </div>
         </div>
@@ -1078,7 +1080,6 @@
           <div>SEQ: <strong>${n.seq ?? "—"}</strong></div>
           <div>Relay: <strong>${n.relay_cnt ?? 0}</strong></div>
           <div>Pin: <strong>${n.vbat ? `${n.vbat} mV` : "—"}</strong></div>
-          <div>Src: <strong>${n.src_addr || "—"}</strong></div>
           <div style="grid-column:1/-1">${rttHtml(n.node_id)}</div>
           <div style="grid-column:1/-1" title="Gateway đo ở chặng cuối N→GW; mọi gói đều vào gateway qua N">
             RSSI/LQI chặng cuối N→GW: <strong>${n.rssi ?? "—"}${n.rssi != null ? " dBm" : ""} / ${n.lqi ?? "—"}</strong>
@@ -1370,7 +1371,7 @@
     // Include single-node thresholds in Y bounds
     const selectedNode = state.selectedNodeId !== null ? state.nodesById.get(state.selectedNodeId) : null;
     if (selectedNode && selectedNode.temp_low_c !== null && selectedNode.temp_high_c !== null) {
-      minY = Math.min(minY, selectedNode.temp_low_c);
+      if (hasLowLimit(selectedNode)) minY = Math.min(minY, selectedNode.temp_low_c);
       maxY = Math.max(maxY, selectedNode.temp_high_c);
     }
 
@@ -1397,7 +1398,7 @@
     // Safe threshold shaded band when filtering a single node
     if (selectedNode && selectedNode.temp_low_c !== null && selectedNode.temp_high_c !== null) {
       const yHigh = yOf(selectedNode.temp_high_c);
-      const yLow = yOf(selectedNode.temp_low_c);
+      const yLow = hasLowLimit(selectedNode) ? yOf(selectedNode.temp_low_c) : padT + plotH;
       ctx.fillStyle = "rgba(34, 197, 94, 0.10)";
       ctx.fillRect(padL, yHigh, plotW, Math.max(1, yLow - yHigh));
 
@@ -1407,8 +1408,10 @@
       ctx.beginPath();
       ctx.moveTo(padL, yHigh);
       ctx.lineTo(padL + plotW, yHigh);
-      ctx.moveTo(padL, yLow);
-      ctx.lineTo(padL + plotW, yLow);
+      if (hasLowLimit(selectedNode)) {
+        ctx.moveTo(padL, yLow);
+        ctx.lineTo(padL + plotW, yLow);
+      }
       ctx.stroke();
       ctx.setLineDash([]);
     }

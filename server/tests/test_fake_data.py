@@ -38,6 +38,7 @@ from server import results  # noqa: E402
 from server.app import create_app  # noqa: E402
 from server.ingest import SerialPortReader  # noqa: E402
 from server.stats import NetworkState  # noqa: E402
+from server.topology import SENSOR_NODES  # noqa: E402
 
 STOP = object()
 
@@ -232,6 +233,25 @@ class TestKetLuan(unittest.TestCase):
                          (None, 0, 120, "DAT PDR, CHUA DU MAU RTT (0/100)"))
         for t in range(1, 9):  # muc tieu RTT chi co o T2, T3
             self.assertEqual(self.both(f"T{t}", 5, [30])["rtt_muc_tieu_ms"], 500 if t in (2, 3) else None)
+
+
+class TestNguong(unittest.TestCase):
+    def test_giong_firmware(self):
+        with open(os.path.join(ROOT, "components", "wsn_topology", "wsn_topology.c"), encoding="utf-8") as f:
+            text = f.read()
+        firmware = {}
+        for name, low, high in re.findall(r'"(N[\d.]*)",\s*(-?[\d.]+)f,\s*(-?[\d.]+)f', text):
+            firmware[name] = (float(low), float(high))
+        self.assertEqual(firmware, {"N": (18, 40), "N1": (18, 30), "N1.1": (18, 26), "N2": (0, 35), "N2.1": (0, 45)})
+        self.assertEqual({n.name: (n.temp_low_c, n.temp_high_c) for n in SENSOR_NODES}, firmware)
+
+    def test_alarm_chi_theo_bit_firmware(self):
+        state = NetworkState()
+        row, events = state.apply_telemetry(json.loads(tel(2, 0, 0, temp=50.0)), 1000.0)
+        self.assertEqual((row["alarm"], events, row["src_addr"]), (0, [], "0x923C"))
+        row, events = state.apply_telemetry(json.loads(tel(2, 1, 1, temp=36.0, flags=(1 << 6) | 4)), 1005.0)
+        self.assertEqual((row["alarm"], events[0]["kind"]), (1, "alarm"))
+        self.assertTrue(events[0]["message"].endswith("ngoai nguong ≤ 35°C"), events[0]["message"])
 
 
 class TestSoVoiWsnNode(FakeCase):

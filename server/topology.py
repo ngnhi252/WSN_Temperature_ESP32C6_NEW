@@ -53,6 +53,13 @@ class NodeDef:
         }
 
 
+def range_text(low: Optional[float], high: Optional[float]) -> str:
+    """N2, N2.1 trong bao cao chi co nguong tren (nguong duoi 0 chi de firmware co so so sanh)."""
+    if low is None or high is None:
+        return "khong dat nguong"
+    return f"{low:g}-{high:g}°C" if low > 0 else f"≤ {high:g}°C"
+
+
 # Mirrors components/wsn_topology/wsn_topology.c
 TOPOLOGY_LIST: List[NodeDef] = [
     NodeDef(0, "GW", None, 0, 0, "coordinator", None, None, "#38bdf8"),
