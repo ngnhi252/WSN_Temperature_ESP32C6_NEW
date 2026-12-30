@@ -7,10 +7,10 @@ import time
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
+from tieu_chi import PDR_TARGET, RTT_TARGET, ket_luan
+
 from .topology import (
     NAME_TO_ID,
-    PDR_TARGET_BY_HOP,
-    RTT_TARGET_BY_HOP,
     SENSOR_ERROR_NAMES,
     SENSOR_NODES,
     TOPOLOGY_BY_ID,
@@ -100,7 +100,7 @@ class NodeStats:
             "rtt_last": self.rtt_last,
             "rtt_avg_ms": mean(self.rtt),
             "rtt_max_ms": max(self.rtt) if self.rtt else None,
-            "rtt_target": RTT_TARGET_BY_HOP.get(self.hop),
+            "rtt_count": len(self.rtt),  # so mau hop le, khong gom -1
             "ack_lost": self.ack_lost,
             "ack_lost_pct": round(100.0 * self.ack_lost / samples, 2) if samples else None,
         }
@@ -110,7 +110,7 @@ class NodeStats:
 
     def compute(self, now: float, test: str = "") -> dict:
         node = TOPOLOGY_BY_ID.get(self.node_id)
-        pdr_target = PDR_TARGET_BY_HOP.get(self.hop)
+        pdr_target = PDR_TARGET.get(self.hop)
         tx, rx, gap_max = self.packet_counts()
         pdr = round(100.0 * rx / tx, 2) if tx else None
         rtt = self.rtt_summary()
@@ -137,11 +137,12 @@ class NodeStats:
             "pdr_pct": pdr,
             "pdr_target": pdr_target,
             **rtt,
+            "rtt_target": rtt_goal(test, self.hop),
             "resets": self.resets,
             "offline_count": self.offline_count,
             "avg_detect_s": mean(self.detect_latencies, 2),
             "offline_total_s": round(self.offline_seconds(now), 1) if self.offline_count else 0.0,
-            "verdict": verdict(test, pdr, pdr_target, rtt["rtt_avg_ms"], rtt["rtt_target"], self.ack_lost),
+            "verdict": ket_luan(test, self.hop, tx, rx, self.rtt),
             "note": "; ".join(notes),
         }
 
@@ -150,29 +151,9 @@ def mean(values: List[float], digits: int = 1) -> Optional[float]:
     return round(sum(values) / len(values), digits) if values else None
 
 
-def verdict(
-    test: str,
-    pdr: Optional[float],
-    pdr_goal: Optional[float],
-    rtt_avg: Optional[float],
-    rtt_goal: Optional[float],
-    ack_lost: int,
-) -> str:
-    """Ket luan nhu wsn_node.py; rieng T2, T3, T4 bat buoc phai co RTT moi duoc "DAT"."""
-    if pdr is None:
-        return "KHONG CO DU LIEU"
-    if test == "T6":
-        return "XEM THOI GIAN PHAT HIEN"
-    if pdr_goal is None:
-        return "THIEU SO HOP"
-    if pdr < pdr_goal:
-        return "KHONG DAT"
-    if rtt_avg is not None:
-        return "DAT" if rtt_avg <= rtt_goal else "KHONG DAT"
-    if test in ("T2", "T3", "T4"):
-        # Co doc cong node ma mat het ACK / khong co mau RTT nao
-        return "KHONG DAT" if ack_lost else "DAT PDR, CHUA DO RTT"
-    return "DAT"
+def rtt_goal(test: str, hop: Optional[int]) -> Optional[int]:
+    """Bao cao chi xet dat RTT o T2 va T3; bai khac khong co muc tieu RTT."""
+    return RTT_TARGET.get(hop) if test in ("T2", "T3") else None
 
 
 class NetworkState:

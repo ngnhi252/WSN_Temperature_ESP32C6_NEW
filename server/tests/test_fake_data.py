@@ -37,6 +37,7 @@ import wsn_node  # noqa: E402
 from server import results  # noqa: E402
 from server.app import create_app  # noqa: E402
 from server.ingest import SerialPortReader  # noqa: E402
+from server.stats import NetworkState  # noqa: E402
 
 STOP = object()
 
@@ -195,6 +196,44 @@ class FakeCase(unittest.TestCase):
         time.sleep(0.15)
 
 
+class TestKetLuan(unittest.TestCase):
+    """ket_qua tren web va trong summary.csv deu la ket_luan() cua tieu_chi.py."""
+
+    def both(self, test, packets, rtts, node_id=1):
+        """(dong summary.csv, dong bang tren web) cua cung mot du lieu."""
+        name = {3: "N", 1: "N1"}[node_id]
+        state, now = NetworkState(), 1000.0
+        state.begin_session("x", now, test=test)
+        telemetry, rtt = [], []
+        for i in range(packets):
+            telemetry.append(state.apply_telemetry(json.loads(tel(node_id, i, i)), now + i)[0])
+        for i, ms in enumerate(rtts):
+            rtt.append(state.apply_rtt(name, i, ms, now + i))
+        meta = {"test": test, "scenario": "", "distance_m": "", "node_ids": [node_id],
+                "start_epoch": now, "end_epoch": now + packets}
+        row, = results.build_summary(meta, telemetry, rtt, [])
+        live = next(r for r in state.get_pdr_summary() if r["node_id"] == node_id)
+        self.assertEqual((live["verdict"], live["rtt_avg_ms"], live["rtt_count"], live["ack_lost"], live["rtt_target"]),
+                         (row["ket_qua"], row["rtt_tb_ms"], row["so_mau_rtt"], row["so_ack_mat"], row["rtt_muc_tieu_ms"]))
+        return row
+
+    def test_theo_bao_cao(self):
+        few = [100, 110, 120, 120] + [-1] * 92  # nhu N1 trong phien T8_1_20261230_121826
+        r = self.both("T8", 96, few)
+        self.assertEqual((r["ket_qua"], r["rtt_tb_ms"], r["so_mau_rtt"], r["so_ack_mat"]),
+                         ("XEM TIEU CHI RIENG", 112.5, 4, 92))
+        self.assertEqual(self.both("T3", 96, few)["ket_qua"], "CHUA DU MAU (96/100)")
+        self.assertEqual(self.both("T3", 120, few[:4])["ket_qua"], "DAT PDR, CHUA DU MAU RTT (4/100)")
+        self.assertEqual(self.both("T3", 120, [500] * 100)["ket_qua"], "DAT")
+        self.assertEqual(self.both("T3", 120, [501] * 100 + [-1] * 50)["ket_qua"], "KHONG DAT")
+        # mat het ACK: khong co RTT trung binh, khong tinh -1
+        r = self.both("T2", 120, [-1] * 120, node_id=3)
+        self.assertEqual((r["rtt_tb_ms"], r["so_mau_rtt"], r["so_ack_mat"], r["ket_qua"]),
+                         (None, 0, 120, "DAT PDR, CHUA DU MAU RTT (0/100)"))
+        for t in range(1, 9):  # muc tieu RTT chi co o T2, T3
+            self.assertEqual(self.both(f"T{t}", 5, [30])["rtt_muc_tieu_ms"], 500 if t in (2, 3) else None)
+
+
 class TestSoVoiWsnNode(FakeCase):
     """PDR, RTT, RSSI, offline phai khop wsn_node.py tren cung du lieu."""
 
@@ -258,7 +297,7 @@ class TestSoVoiWsnNode(FakeCase):
         self.assertEqual(set(mine), {"1", "2", "3", "5"})
         self.assertEqual(set(mine), set(theirs))
         same = [c for c in wsn_node.SUMMARY_FIELDS
-                if c not in ("bat_dau", "thoi_gian_s", "name", "ket_qua", "ghi_chu", "thoi_gian_offline_s")]
+                if c not in ("bat_dau", "thoi_gian_s", "name", "ghi_chu", "thoi_gian_offline_s")]
         for nid in mine:
             with self.subTest(node=nid):
                 self.assertEqual({c: mine[nid][c] for c in same}, {c: theirs[nid][c] for c in same})
@@ -273,7 +312,7 @@ class TestSoVoiWsnNode(FakeCase):
         self.assertIn("node reset", mine["1"]["ghi_chu"])
         # ket luan T3
         self.assertEqual([mine[n]["ket_qua"] for n in ("3", "1", "2", "5")],
-                         ["DAT", "KHONG DAT", "DAT PDR, CHUA DO RTT", "DAT"])
+                         ["DAT", "CHUA DU MAU (29/100)", "CHUA DU MAU (20/100)", "CHUA DU MAU (10/100)"])
         # RSSI chi co o N
         self.assertTrue(mine["3"]["rssi_tb_dbm"] and mine["3"]["lqi_tb"])
         self.assertEqual({mine[n]["rssi_tb_dbm"] for n in ("1", "2", "5")}, {""})
@@ -376,7 +415,7 @@ class TestPhienDo(FakeCase):
         self.assertNotEqual(a["dir"], b["dir"])
         self.assertRegex(a["dir"], r"wsn_logs[\\/]T2[\\/]T2_gan_2\.5m_\d{8}_\d{6}$")
         rows = self.tong_hop()
-        self.assertEqual([(r["so_goi_nhan"], r["ket_qua"]) for r in rows], [("3", "DAT"), ("3", "DAT")])
+        self.assertEqual([(r["so_goi_nhan"], r["ket_qua"]) for r in rows], [("3", "CHUA DU MAU (3/100)")] * 2)
         self.assertEqual(list(rows[0]), results.SUMMARY_FIELDS)
         old = [f for f in os.listdir(self.s.logs) if f.startswith("tong_hop_cu_")]
         self.assertEqual(len(old), 1)

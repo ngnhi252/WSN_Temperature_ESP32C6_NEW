@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WSN Temperature Dashboard · ESP32-C6 Zigbee</title>
-  <link rel="stylesheet" href="/static/style.css?v=5" />
+  <link rel="stylesheet" href="/static/style.css?v=6" />
 </head>
 <body>
   <header class="topbar">
@@ -137,7 +137,7 @@
         <div class="kpi-sub" id="kpiAlarmSub">Tất cả trong ngưỡng</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">PDR trung bình mạng</div>
+        <div class="kpi-label">PDR (gói tới gateway) trung bình</div>
         <div class="kpi-value" id="kpiPdr">—</div>
         <div class="kpi-sub">Mục tiêu: ≥95% (1 hop), ≥90% (2-3 hop)</div>
       </div>
@@ -231,12 +231,11 @@
                 <th>Mất</th>
                 <th>Trùng</th>
                 <th>Mất LT max</th>
-                <th>PDR</th>
+                <th>PDR (gói tới gateway)</th>
                 <th>Mục tiêu PDR</th>
                 <th>RTT TB</th>
                 <th>RTT max</th>
                 <th>Mục tiêu RTT</th>
-                <th>ACK mất</th>
                 <th>Offline</th>
                 <th>Phát hiện</th>
                 <th>Kết quả</th>
@@ -344,6 +343,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

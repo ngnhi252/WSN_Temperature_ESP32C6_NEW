@@ -86,6 +86,7 @@ SUMMARY_CSV_FIELDS = [
     "pdr_target",
     "rtt_avg_ms",
     "rtt_max_ms",
+    "rtt_count",
     "rtt_target",
     "ack_lost",
     "ack_lost_pct",

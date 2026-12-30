@@ -12,10 +12,12 @@ import os
 from datetime import datetime
 from typing import Dict, List, Tuple
 
+from tieu_chi import PDR_TARGET, ket_luan
+
 from .database import NODE_STATUS_FIELDS, RTT_FIELDS, SESSION_TELEMETRY_FIELDS, WsnDatabase, merge_rtt
 from .fileio import write_atomic
-from .stats import NodeStats, mean, verdict
-from .topology import PDR_TARGET_BY_HOP, RTT_TARGET_BY_HOP, TOPOLOGY_BY_ID
+from .stats import NodeStats, mean, rtt_goal
+from .topology import TOPOLOGY_BY_ID
 
 TONG_HOP = "tong_hop.csv"
 
@@ -24,7 +26,7 @@ SUMMARY_FIELDS = [
     "test", "scenario", "bat_dau", "thoi_gian_s", "node_id", "name", "hop",
     "khoang_cach_m", "so_goi_phat", "so_goi_nhan", "so_goi_mat", "so_goi_trung",
     "mat_lien_tiep_max", "pdr_pct", "pdr_muc_tieu", "rtt_tb_ms", "rtt_max_ms",
-    "so_ack_mat", "rtt_muc_tieu_ms", "rssi_tb_dbm", "lqi_tb", "so_lan_offline",
+    "so_mau_rtt", "so_ack_mat", "rtt_muc_tieu_ms", "rssi_tb_dbm", "lqi_tb", "so_lan_offline",
     "phat_hien_mat_s", "thoi_gian_offline_s", "ket_qua", "ghi_chu", "ti_le_ack_mat_pct",
 ]
 
@@ -151,17 +153,17 @@ def build_summary(meta: dict, telemetry: List[dict], rtt: List[dict], status: Li
             "hop": st.hop, "khoang_cach_m": meta["distance_m"],
             "so_goi_phat": tx, "so_goi_nhan": rx, "so_goi_mat": tx - rx,
             "so_goi_trung": st.dup, "mat_lien_tiep_max": gap,
-            "pdr_pct": pdr, "pdr_muc_tieu": PDR_TARGET_BY_HOP.get(st.hop),
+            "pdr_pct": pdr, "pdr_muc_tieu": PDR_TARGET.get(st.hop),
             "rtt_tb_ms": r["rtt_avg_ms"], "rtt_max_ms": r["rtt_max_ms"],
-            "so_ack_mat": st.ack_lost, "rtt_muc_tieu_ms": RTT_TARGET_BY_HOP.get(st.hop),
+            "so_mau_rtt": r["rtt_count"], "so_ack_mat": st.ack_lost,
+            "rtt_muc_tieu_ms": rtt_goal(meta["test"], st.hop),
             # RSSI/LQI la cua chang cuoi N -> GW: chi co nghia cho node 1 hop (N)
             "rssi_tb_dbm": mean(rssi[node_id]) if one_hop else None,
             "lqi_tb": mean(lqi[node_id]) if one_hop else None,
             "so_lan_offline": st.offline_count,
             "phat_hien_mat_s": mean(st.detect_latencies),
             "thoi_gian_offline_s": round(st.offline_seconds(end), 1) if st.offline_count else None,
-            "ket_qua": verdict(meta["test"], pdr, PDR_TARGET_BY_HOP.get(st.hop), r["rtt_avg_ms"],
-                               RTT_TARGET_BY_HOP.get(st.hop), st.ack_lost),
+            "ket_qua": ket_luan(meta["test"], st.hop, tx, rx, st.rtt),
             "ghi_chu": "; ".join(notes),
             "ti_le_ack_mat_pct": r["ack_lost_pct"],
         })

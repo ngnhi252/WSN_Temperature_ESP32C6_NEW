@@ -633,7 +633,7 @@ select:focus {
 /* Bottom Split */
 .split-bottom {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(240px, 1fr);
+  grid-template-columns: minmax(0, 1fr); /* bang ket qua dung het chieu ngang, khong phai cuon */
   gap: 16px;
 }
 
@@ -649,10 +649,20 @@ select:focus {
 
 .pdr-table th,
 .pdr-table td {
-  padding: 8px 9px;
+  padding: 8px 7px;
   text-align: left;
   border-bottom: 1px solid var(--border);
-  white-space: nowrap;
+}
+
+.cell-sub {
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.cell-note {
+  min-width: 110px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .pdr-table th {
@@ -674,6 +684,11 @@ select:focus {
 
 .verdict-fail {
   color: #dc2626;
+  font-weight: 700;
+}
+
+.verdict-warn {
+  color: #b45309;
   font-weight: 700;
 }
 

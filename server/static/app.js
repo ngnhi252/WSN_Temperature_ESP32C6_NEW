@@ -619,7 +619,17 @@
       ${act.write_error ? `<div class="bench-msg">${esc(act.write_error)}</div>` : ""}`;
   }
 
-  const VERDICT_CLASS = { DAT: "verdict-dat", "KHONG DAT": "verdict-fail" };
+  // Nhãn lấy nguyên từ ket_luan() trong tieu_chi.py; ở đây chỉ chọn màu
+  function verdictClass(text) {
+    if (text === "DAT") return "verdict-dat";
+    if (text === "KHONG DAT") return "verdict-fail";
+    return /^(DAT PDR, )?CHUA DU MAU/.test(text) ? "verdict-warn" : "verdict-none";
+  }
+
+  function rttCell(avg, count, ackLost) {
+    return `${avg == null ? "—" : `${avg} ms`}<div class="cell-sub">${count ?? 0} mẫu · ${ackLost ?? 0} ACK mất</div>`;
+  }
+
   const isLocal = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 
   function sessionButtons(s) {
@@ -639,17 +649,17 @@
     resultShown = key;
     const rows = (last.summary || [])
       .map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td>${r.so_goi_nhan}/${r.so_goi_phat}</td>
-        <td>${r.pdr_pct == null ? "—" : `${r.pdr_pct}%`}</td><td>${r.rtt_tb_ms ?? "—"}</td><td>${r.rtt_max_ms ?? "—"}</td>
-        <td>${r.so_ack_mat}</td><td class="${VERDICT_CLASS[r.ket_qua] || "verdict-none"}">${esc(r.ket_qua)}</td>
-        <td>${esc(r.ghi_chu)}</td></tr>`)
+        <td>${r.pdr_pct == null ? "—" : `${r.pdr_pct}%`}</td><td>${rttCell(r.rtt_tb_ms, r.so_mau_rtt, r.so_ack_mat)}</td>
+        <td>${r.rtt_max_ms == null ? "—" : `${r.rtt_max_ms} ms`}</td><td class="${verdictClass(r.ket_qua)}">${esc(r.ket_qua)}</td>
+        <td class="cell-note">${esc(r.ghi_chu)}</td></tr>`)
       .join("");
     el.measureResult.innerHTML = `
       <div><strong>${last.state === "done" ? "Đã lưu xong" : "CHƯA LƯU XONG"}: ${esc(last.session_id)}</strong></div>
       <div class="path-text">${esc(last.dir)}</div>
       ${(last.errors || []).map((e) => `<div class="bench-msg">${esc(e)}</div>`).join("")}
       <div>${sessionButtons(last)}</div>
-      ${rows ? `<div class="table-wrap"><table class="pdr-table"><thead><tr><th>Node</th><th>Nhận/Phát</th><th>PDR</th>
-        <th>RTT TB (ms)</th><th>RTT max (ms)</th><th>ACK mất</th><th>Kết quả</th><th>Ghi chú</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      ${rows ? `<div class="table-wrap"><table class="pdr-table"><thead><tr><th>Node</th><th>Nhận/Phát</th><th>PDR (gói tới gateway)</th>
+        <th>RTT TB</th><th>RTT max</th><th>Kết quả</th><th>Ghi chú</th></tr></thead><tbody>${rows}</tbody></table></div>`
         : "<div>Không nhận được gói nào. Kiểm tra nguồn node, gateway và cổng COM.</div>"}`;
   }
 
@@ -1257,27 +1267,11 @@
     const picked = state.measure.active ? state.measure.active.node_ids : [];
     const rows = state.pdr.filter((r) => !picked.length || picked.includes(r.node_id));
     if (!rows.length) {
-      el.pdrTableBody.innerHTML = `<tr><td colspan="17" style="text-align:center;color:#94a3b8;padding:18px">Chưa có dữ liệu thống kê</td></tr>`;
+      el.pdrTableBody.innerHTML = `<tr><td colspan="16" style="text-align:center;color:#94a3b8;padding:18px">Chưa có dữ liệu thống kê</td></tr>`;
       return;
     }
     for (const r of rows) {
       const tr = document.createElement("tr");
-      const verdictCls =
-        r.verdict === "DAT"
-          ? "verdict-dat"
-          : r.verdict === "KHONG DAT"
-          ? "verdict-fail"
-          : "verdict-none";
-      const verdictText =
-        r.verdict === "DAT"
-          ? "ĐẠT"
-          : r.verdict === "KHONG DAT"
-          ? "KHÔNG ĐẠT"
-          : r.verdict === "DAT PDR, CHUA DO RTT"
-          ? "ĐẠT PDR, CHƯA ĐO RTT"
-          : r.verdict;
-      const rttSeen = r.rtt_last !== null && r.rtt_last !== undefined;
-
       tr.innerHTML = `
         <td><strong>${r.name}</strong></td>
         <td>${r.hop ?? "—"}</td>
@@ -1288,14 +1282,13 @@
         <td>${r.max_consecutive_loss}</td>
         <td><strong>${r.pdr_pct !== null ? `${r.pdr_pct.toFixed(2)}%` : "—"}</strong></td>
         <td>${r.pdr_target !== null ? `≥${r.pdr_target}%` : "—"}</td>
-        <td>${rttSeen ? (r.rtt_avg_ms === null ? "Mất ACK" : `${r.rtt_avg_ms} ms`) : "Chưa đo"}</td>
+        <td>${rttCell(r.rtt_avg_ms, r.rtt_count, r.ack_lost)}</td>
         <td>${r.rtt_max_ms !== null ? `${r.rtt_max_ms} ms` : "—"}</td>
         <td>${r.rtt_target !== null ? `≤${r.rtt_target} ms` : "—"}</td>
-        <td>${rttSeen ? `${r.ack_lost} (${r.ack_lost_pct}%)` : "—"}</td>
         <td>${r.offline_count}</td>
         <td>${r.avg_detect_s !== null ? `${r.avg_detect_s}s` : "—"}</td>
-        <td class="${verdictCls}">${verdictText}</td>
-        <td style="color:#64748b">${r.note || ""}</td>
+        <td class="${verdictClass(r.verdict)}">${esc(r.verdict)}</td>
+        <td class="cell-note">${esc(r.note || "")}</td>
       `;
       el.pdrTableBody.appendChild(tr);
     }

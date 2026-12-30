@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+from tieu_chi import PDR_TARGET
+
 
 # Protocol flags (byte 11 in wsn_pkt_t, see components/wsn_protocol/include/wsn_protocol.h)
 FLAG_SENSOR_ERR = 1 << 0
@@ -21,19 +23,6 @@ SENSOR_ERROR_NAMES: Dict[int, str] = {
     2: "BUS_LOW",
     3: "TIMING",
     4: "CHECKSUM",
-}
-
-PDR_TARGET_BY_HOP: Dict[int, float] = {
-    1: 95.0,
-    2: 90.0,
-    3: 90.0,
-}
-
-
-RTT_TARGET_BY_HOP: Dict[int, int] = {
-    1: 300,
-    2: 500,
-    3: 600,
 }
 
 
@@ -59,7 +48,7 @@ class NodeDef:
             "role": self.role,
             "temp_low_c": self.temp_low_c,
             "temp_high_c": self.temp_high_c,
-            "pdr_target": PDR_TARGET_BY_HOP.get(self.hop),
+            "pdr_target": PDR_TARGET.get(self.hop),
             "color": self.color,
         }
 
