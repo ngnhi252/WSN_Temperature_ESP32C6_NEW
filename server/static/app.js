@@ -51,6 +51,9 @@
     btnMeasureStop: document.getElementById("btnMeasureStop"),
     measureMsg: document.getElementById("measureMsg"),
     measureLive: document.getElementById("measureLive"),
+    measureResult: document.getElementById("measureResult"),
+    sessionsBody: document.getElementById("sessionsBody"),
+    logsDir: document.getElementById("logsDir"),
     btnRefreshPorts: document.getElementById("btnRefreshPorts"),
     btnSimToggle: document.getElementById("btnSimToggle"),
     btnResetSession: document.getElementById("btnResetSession"),
@@ -309,6 +312,7 @@
       renderNodeFilterPills();
       renderAll();
       fetchHistory();
+      fetchSessions();
       return;
     }
 
@@ -582,6 +586,8 @@
     el.btnMeasureStop.disabled = !act;
     el.btnResetSession.disabled = Boolean(act);
     el.measureLive.classList.toggle("hidden", !act);
+    if (state.measure.blocked) el.measureMsg.textContent = state.measure.blocked;
+    renderMeasureResult();
     if (!act) return;
 
     const rows = measuredRows();
@@ -599,6 +605,94 @@
       ${allDone ? `<div class="measure-done">Mọi node đã đủ ${TARGET_PACKETS} gói. Có thể bấm “Kết thúc đo”.</div>` : ""}
       ${act.write_error ? `<div class="bench-msg">${esc(act.write_error)}</div>` : ""}`;
   }
+
+  const VERDICT_CLASS = { DAT: "verdict-dat", "KHONG DAT": "verdict-fail" };
+  const isLocal = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+
+  function sessionButtons(s) {
+    const open = `<button class="btn btn-sm btn-secondary" data-open="${esc(s.session_id)}" ${isLocal ? "" : "disabled"}
+      title="${isLocal ? "Mở bằng Explorer" : "Chỉ dùng được khi mở web tại http://127.0.0.1 trên máy chạy server"}">Mở thư mục</button>`;
+    const retry = s.state === "pending"
+      ? ` <button class="btn btn-sm btn-danger" data-retry="${esc(s.session_id)}">Ghi lại</button>` : "";
+    return open + retry;
+  }
+
+  let resultShown = null;
+  function renderMeasureResult() {
+    const last = state.measure.last;
+    el.measureResult.classList.toggle("hidden", !last);
+    const key = JSON.stringify(last);
+    if (!last || key === resultShown) return; // không vẽ lại mỗi nhịp 2 s, tránh mất cú bấm nút
+    resultShown = key;
+    const rows = (last.summary || [])
+      .map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td>${r.so_goi_nhan}/${r.so_goi_phat}</td>
+        <td>${r.pdr_pct == null ? "—" : `${r.pdr_pct}%`}</td><td>${r.rtt_tb_ms ?? "—"}</td><td>${r.rtt_max_ms ?? "—"}</td>
+        <td>${r.so_ack_mat}</td><td class="${VERDICT_CLASS[r.ket_qua] || "verdict-none"}">${esc(r.ket_qua)}</td>
+        <td>${esc(r.ghi_chu)}</td></tr>`)
+      .join("");
+    el.measureResult.innerHTML = `
+      <div><strong>${last.state === "done" ? "Đã lưu xong" : "CHƯA LƯU XONG"}: ${esc(last.session_id)}</strong></div>
+      <div class="path-text">${esc(last.dir)}</div>
+      ${(last.errors || []).map((e) => `<div class="bench-msg">${esc(e)}</div>`).join("")}
+      <div>${sessionButtons(last)}</div>
+      ${rows ? `<div class="table-wrap"><table class="pdr-table"><thead><tr><th>Node</th><th>Nhận/Phát</th><th>PDR</th>
+        <th>RTT TB (ms)</th><th>RTT max (ms)</th><th>ACK mất</th><th>Kết quả</th><th>Ghi chú</th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : "<div>Không nhận được gói nào. Kiểm tra nguồn node, gateway và cổng COM.</div>"}`;
+  }
+
+  // ---------------- Các phiên đã đo ----------------
+  async function fetchSessions() {
+    try {
+      const res = await fetch("/api/sessions");
+      if (res.ok) renderSessions((await res.json()).sessions);
+    } catch (err) {
+      console.error("fetchSessions error:", err);
+    }
+  }
+
+  function renderSessions(list) {
+    el.logsDir.textContent = state.measure.logs_dir || "wsn_logs";
+    const STATE = { done: "Xong", measuring: "Đang đo", pending: "Chưa lưu xong" };
+    el.sessionsBody.innerHTML = list.length
+      ? list
+          .map((s) => {
+            const links = s.files
+              .map((f) => `<a href="/api/sessions/${encodeURIComponent(s.session_id)}/files/${encodeURIComponent(f)}">${esc(f)}</a>`)
+              .join(" · ");
+            const notes = [s.interrupted ? "server tắt đột ngột" : "", s.simulated ? "giả lập" : ""].filter(Boolean).join(", ");
+            return `<tr>
+              <td><strong>${esc(s.session_id)}</strong></td>
+              <td>${new Date(s.start_epoch * 1000).toLocaleString("vi-VN", { hour12: false })}</td>
+              <td>${s.end_epoch ? fmtDuration(s.end_epoch - s.start_epoch) : "—"}</td>
+              <td title="${esc((s.errors || []).join(" "))}">${STATE[s.state] || esc(s.state)}${notes ? ` (${notes})` : ""}</td>
+              <td class="file-links">${links}</td>
+              <td>${s.state === "measuring" ? "" : sessionButtons(s)}</td>
+            </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:18px">Chưa có phiên đo nào</td></tr>`;
+  }
+
+  document.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-open], button[data-retry]");
+    if (!btn) return;
+    const sid = btn.dataset.open || btn.dataset.retry;
+    btn.disabled = true;
+    try {
+      const json = await api(`/api/sessions/${encodeURIComponent(sid)}/${btn.dataset.open ? "open" : "retry"}`);
+      el.measureMsg.textContent = "";
+      if (json.measure) {
+        state.measure = json.measure;
+        renderMeasure();
+        renderSessions(json.sessions);
+        const s = json.sessions.find((x) => x.session_id === sid);
+        if (s && s.errors && s.errors.length) alert(s.errors.join("\n"));
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+    btn.disabled = false;
+  });
 
   async function measureAction(button, path, body) {
     button.disabled = true;

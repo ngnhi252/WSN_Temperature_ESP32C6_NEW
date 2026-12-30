@@ -10,7 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional, Set
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -27,6 +27,7 @@ from .database import (
 from .ingest import DemoSimulator, list_serial_ports, parse_gateway_line, parse_rtt_line
 from .measure import MeasureError, MeasureManager
 from .ports import GATEWAY, PortError, PortManager
+from .results import TONG_HOP
 from .stats import NetworkState
 from .topology import SENSOR_NODES, TOPOLOGY_LIST
 
@@ -34,6 +35,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "data", "wsn_dashboard.db")
 DEFAULT_LOGS_DIR = os.path.join(os.path.dirname(BASE_DIR), "wsn_logs")
+
+LOCAL_HOSTS = {"127.0.0.1", "::1"}
 
 
 class PortsRequest(BaseModel):
@@ -236,7 +239,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         ws_mgr.bind_loop(asyncio.get_running_loop())
-        measure.startup()
+        await asyncio.to_thread(measure.startup)
         blynk.start()
         if initial_ports:
             ports.apply(initial_ports, initial_baud, keep_saved=True)
@@ -365,6 +368,53 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc))
         await broadcast_snapshot()
         return {"measure": st}
+
+    def find_session(sid: str):
+        try:
+            return measure.find(sid)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Không có phiên đo này trong wsn_logs")
+
+    @app.get("/api/sessions")
+    def api_sessions() -> dict:
+        return {"sessions": measure.sessions()}
+
+    @app.post("/api/sessions/{sid}/retry")
+    def api_session_retry(sid: str) -> dict:
+        find_session(sid)
+        try:
+            return {"measure": measure.retry(sid), "sessions": measure.sessions()}
+        except MeasureError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+    @app.post("/api/sessions/{sid}/open")
+    def api_session_open(sid: str, request: Request) -> dict:
+        """Mo thu muc phien do bang Explorer. Chi khi web dang mo tren chinh may nay."""
+        host = (request.url.hostname or "").lower()
+        client = request.client.host if request.client else ""
+        if client not in LOCAL_HOSTS or host not in LOCAL_HOSTS | {"localhost"}:
+            raise HTTPException(status_code=403, detail="Chỉ mở được thư mục khi truy cập từ http://127.0.0.1")
+        folder, _ = find_session(sid)
+        if not hasattr(os, "startfile"):
+            raise HTTPException(status_code=501, detail="Chỉ hỗ trợ trên Windows")
+        os.startfile(folder)
+        return {"ok": True, "dir": folder}
+
+    @app.get("/api/sessions/{sid}/files/{name}")
+    def api_session_file(sid: str, name: str) -> FileResponse:
+        folder, _ = find_session(sid)
+        if name not in measure.files(folder):
+            raise HTTPException(status_code=404, detail="Phiên này không có file đó")
+        return FileResponse(os.path.join(folder, name), filename=f"{sid}_{name}",
+                            headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/export/tong_hop.csv")
+    def export_tong_hop() -> FileResponse:
+        path = os.path.join(measure.logs_dir, TONG_HOP)
+        if not os.path.exists(path):
+            raise HTTPException(status_code=404, detail="Chưa có phiên đo nào kết thúc")
+        return FileResponse(path, media_type="text/csv", filename=TONG_HOP,
+                            headers={"Cache-Control": "no-store"})
 
     @app.post("/api/session/reset")
     async def api_session_reset() -> dict:

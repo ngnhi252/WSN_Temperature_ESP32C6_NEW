@@ -7,6 +7,7 @@ giua chung van con du lieu. session.json trong thu muc cho biet phien da ket thu
 from __future__ import annotations
 
 import csv
+import glob
 import json
 import logging
 import os
@@ -16,7 +17,9 @@ import time
 from datetime import datetime
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import results
 from .database import NODE_STATUS_FIELDS, RTT_FIELDS, SESSION_TELEMETRY_FIELDS, WsnDatabase
+from .fileio import write_atomic
 
 log = logging.getLogger("wsn")
 
@@ -44,23 +47,6 @@ def safe_name(text: str) -> str:
 def log_file_name(name: str) -> str:
     """N1.1 -> log_N1_1.txt (giong wsn_node.py)."""
     return f"log_{re.sub(r'[^\w\-]+', '_', name)}.txt"
-
-
-def write_atomic(path: str, writer: Callable) -> None:
-    """Ghi ra file tam roi thay the, de file cu khong bao gio bi hong giua chung."""
-    tmp = path + ".tmp"
-    try:
-        with open(tmp, "w", newline="", encoding="utf-8-sig" if path.endswith(".csv") else "utf-8") as f:
-            writer(f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
 
 
 def save_meta(folder: str, meta: dict) -> None:
@@ -149,9 +135,17 @@ class MeasureManager:
         self.last: Optional[dict] = None  # ket qua phien vua ket thuc, hien tren web
         self._stop_sync = threading.Event()
         self._sync_thread: Optional[threading.Thread] = None
+        self._finalize_lock = threading.Lock()
+        self._lock_file = None
+        self.blocked: Optional[str] = None
 
     # ---- vong doi server ----
     def startup(self) -> None:
+        if self._acquire_lock():
+            self._recover()
+        else:
+            self.blocked = f"Đã có một dashboard khác đang dùng {self.logs_dir}. Hãy tắt bớt một cái rồi mới đo."
+            log.error("%s", self.blocked)
         self._stop_sync.clear()
         self._sync_thread = threading.Thread(target=self._sync_loop, name="wsn-fsync", daemon=True)
         self._sync_thread.start()
@@ -161,6 +155,43 @@ class MeasureManager:
         if self.current is not None:
             self.stop()
         self._stop_sync.set()
+        if self._lock_file is not None:
+            self._lock_file.close()  # dong file thi he dieu hanh tu nha khoa
+            self._lock_file = None
+
+    def _acquire_lock(self) -> bool:
+        """Mot thu muc ket qua chi mot server dung, de server thu hai khong 'cuu' phien dang do."""
+        os.makedirs(self.logs_dir, exist_ok=True)
+        f = open(os.path.join(self.logs_dir, ".dashboard.lock"), "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return False
+        self._lock_file = f
+        return True
+
+    def _recover(self) -> None:
+        """Lan truoc server tat dot ngot, hoac con file chua ghi duoc: lam not."""
+        for folder, meta in self._scan():
+            if meta["state"] == "done":
+                continue
+            if meta["state"] == "measuring":
+                meta["interrupted"] = True
+            try:
+                self._finish(folder, meta)
+                self.db.save_session(meta)
+                log.warning("Phien %s: da hoan tat file con thieu (%s)", meta["session_id"], meta["state"])
+            except Exception:  # mot thu muc hong khong duoc lam server khong mo len duoc
+                log.exception("Khong hoan tat duoc phien %s", folder)
 
     def _sync_loop(self) -> None:
         while not self._stop_sync.wait(1.0):
@@ -181,6 +212,8 @@ class MeasureManager:
         scenario = " ".join(scenario.split())
         distance = "" if distance_m is None else f"{distance_m:g}"
         with self.ingest_lock:
+            if self.blocked:
+                raise MeasureError(self.blocked)
             if self.current is not None:
                 raise MeasureError("Đang có một phiên đo chạy. Hãy kết thúc phiên đó trước.")
             try:
@@ -243,15 +276,67 @@ class MeasureManager:
         meta["end_epoch"] = round(now, 3)
         meta["state"] = "pending"
         self.db.save_session(meta)
-        self._finish(rec.folder, meta)
-        self.last = {**meta, "dir": rec.folder}
+        summary = self._finish(rec.folder, meta)
+        self.last = {**meta, "dir": rec.folder, "summary": summary}
         return self.status()
 
-    def _finish(self, folder: str, meta: dict) -> None:
-        try:
-            save_meta(folder, meta)
-        except OSError as exc:
-            meta["errors"] = [f"Không ghi được {META_FILE}: {exc}"]
+    def _finish(self, folder: str, meta: dict) -> List[dict]:
+        """Ghep RTT, tao summary.csv, noi tong_hop.csv. Buoc nao loi thi phien o trang thai pending."""
+        with self._finalize_lock:
+            summary = results.finalize(folder, self.logs_dir, meta, self.db)
+            try:
+                save_meta(folder, meta)
+            except OSError as exc:
+                meta["errors"].append(f"Không ghi được {META_FILE}: {exc}")
+            return summary
+
+    def retry(self, sid: str) -> dict:
+        """Nut "Ghi lai": lam lai cac buoc chua ghi duoc (vi du file dang mo trong Excel)."""
+        if self.blocked:
+            raise MeasureError(self.blocked)
+        folder, meta = self.find(sid)
+        if self.current is not None and self.current.meta["session_id"] == sid:
+            raise MeasureError("Phiên này đang đo.")
+        if meta["state"] != "done":
+            summary = self._finish(folder, meta)
+            if self.last and self.last["session_id"] == sid:
+                self.last = {**meta, "dir": folder, "summary": summary}
+        return self.status()
+
+    # ---- cac phien da do (doc tu dia, nen khoi dong lai server van con) ----
+    def _scan(self) -> List[Tuple[str, dict]]:
+        found = []
+        for path in glob.glob(os.path.join(glob.escape(self.logs_dir), "*", "*", META_FILE)):
+            folder = os.path.dirname(path)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    meta = json.load(f)
+                meta["session_id"] = os.path.basename(folder)
+                float(meta["start_epoch"])
+                if {"state", "test", "scenario", "distance_m", "node_ids", "done_steps"} <= set(meta):
+                    found.append((folder, meta))
+            except (OSError, ValueError, KeyError, TypeError):
+                log.warning("Bo qua %s: khong doc duoc", path)
+        return sorted(found, key=lambda x: x[1]["start_epoch"], reverse=True)
+
+    def find(self, sid: str) -> Tuple[str, dict]:
+        """Chi tra ve thu muc phien do that su nam trong wsn_logs."""
+        root = os.path.realpath(self.logs_dir)
+        for folder, meta in self._scan():
+            if meta["session_id"] == sid and os.path.realpath(folder).startswith(root + os.sep):
+                return folder, meta
+        raise KeyError(sid)
+
+    def files(self, folder: str) -> List[str]:
+        """Cac file ket qua duoc phep tai ve."""
+        fixed = ["summary.csv", *LIVE_CSV]
+        names = os.listdir(folder)
+        return [n for n in fixed if n in names] + sorted(n for n in names if re.fullmatch(r"log_[\w\-]+\.txt", n))
+
+    def sessions(self) -> List[dict]:
+        keys = ("session_id", "test", "scenario", "distance_m", "start_epoch", "end_epoch",
+                "state", "interrupted", "simulated", "errors")
+        return [{**{k: m.get(k) for k in keys}, "dir": d, "files": self.files(d)} for d, m in self._scan()]
 
     # ---- du lieu vao ----
     def on_raw(self, name: str, text: str, now: float) -> None:
@@ -268,4 +353,5 @@ class MeasureManager:
             "active": {**rec.meta, "dir": rec.folder, "write_error": rec.error} if rec else None,
             "last": self.last,
             "logs_dir": self.logs_dir,
+            "blocked": self.blocked,
         }

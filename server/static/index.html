@@ -120,6 +120,7 @@
           <span class="bench-msg" id="measureMsg"></span>
         </div>
         <div class="measure-live hidden" id="measureLive"></div>
+        <div class="measure-live hidden" id="measureResult"></div>
       </div>
     </section>
 
@@ -255,6 +256,26 @@
           </div>
         </div>
         <div class="event-list" id="eventList"></div>
+      </div>
+    </section>
+
+    <section class="panel sessions-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Các phiên đã đo</h2>
+          <p class="panel-hint">Đọc từ thư mục <span id="logsDir" class="path-text">wsn_logs</span></p>
+        </div>
+        <div class="panel-actions">
+          <a class="btn btn-sm btn-outline" href="/api/export/tong_hop.csv">↓ tong_hop.csv</a>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="pdr-table">
+          <thead>
+            <tr><th>Phiên</th><th>Bắt đầu</th><th>Thời gian</th><th>Trạng thái</th><th>Tải file</th><th></th></tr>
+          </thead>
+          <tbody id="sessionsBody"></tbody>
+        </table>
       </div>
     </section>
   </main>

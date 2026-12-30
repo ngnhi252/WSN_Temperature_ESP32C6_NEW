@@ -1095,6 +1095,15 @@ body.density-compact .chart-canvas-wrap {
   font-weight: 600;
 }
 
+.file-links {
+  font-size: 0.78rem;
+  line-height: 1.7;
+}
+
+.file-links a {
+  color: var(--accent);
+}
+
 /* Responsive */
 @media (max-width: 1120px) {
   .bench-grid,
