@@ -67,11 +67,11 @@ class NodeDef:
 # Mirrors components/wsn_topology/wsn_topology.c
 TOPOLOGY_LIST: List[NodeDef] = [
     NodeDef(0, "GW", None, 0, 0, "coordinator", None, None, "#38bdf8"),
-    NodeDef(3, "N", 0, 1, 1, "router", 18.0, 30.0, "#60a5fa"),
+    NodeDef(3, "N", 0, 1, 1, "router", 18.0, 40.0, "#60a5fa"),
     NodeDef(1, "N1", 3, 2, 2, "router", 18.0, 30.0, "#34d399"),
-    NodeDef(2, "N2", 3, 2, 2, "router", 18.0, 25.0, "#fbbf24"),
-    NodeDef(5, "N1.1", 1, 3, 3, "end_device", 18.0, 30.0, "#a78bfa"),
-    NodeDef(6, "N2.1", 2, 3, 3, "end_device", 18.0, 25.0, "#fb7185"),
+    NodeDef(2, "N2", 3, 2, 2, "router", 0.0, 35.0, "#fbbf24"),
+    NodeDef(5, "N1.1", 1, 3, 3, "end_device", 18.0, 26.0, "#a78bfa"),
+    NodeDef(6, "N2.1", 2, 3, 3, "end_device", 0.0, 45.0, "#fb7185"),
 ]
 
 TOPOLOGY_BY_ID: Dict[int, NodeDef] = {n.id: n for n in TOPOLOGY_LIST}

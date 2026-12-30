@@ -15,6 +15,9 @@ static const char *TAG = "WSN_ZB";
 #define PERMIT_JOIN_PERIOD_S    180
 #define PERMIT_JOIN_REOPEN_MS   150000
 #define TX_QUEUE_LEN            16      // Day thi wsn_zb_post() tra ve false
+/* Router cho mot chut truoc khi chuyen tiep: log 30/12 cho thay goi vua nhan ma chuyen tiep ngay thi
+ * phan lon den tre dung ~3 s. Thu 50 ms, neu con tre thi tang len 100 ms. Gateway khong cho. */
+#define RELAY_TX_DELAY_MS       50
 
 #if CONFIG_ZB_ZED
 #define WSN_BUILD_IS_END_DEVICE 1
@@ -113,6 +116,9 @@ static void tx_task(void *pvParameters)
     while (1) {
         if (xQueueReceive(s_tx_queue, &item, portMAX_DELAY) != pdTRUE) {
             continue;
+        }
+        if (s_cfg.role == WSN_ROLE_ROUTER) {
+            vTaskDelay(pdMS_TO_TICKS(RELAY_TX_DELAY_MS));   /* khong giu lock Zigbee khi cho */
         }
         if (!wsn_zb_is_joined()) {
             ESP_LOGW(TAG, "TX_DROP | cmd=%u toi 0x%04hx, chua o trong mang", item.cmd, item.dst_short);

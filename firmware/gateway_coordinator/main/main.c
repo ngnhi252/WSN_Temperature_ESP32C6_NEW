@@ -15,7 +15,7 @@ static const char *TAG = "GW_COORD";
 /* 3T + 5 s, T = period_s cua tung nut trong bang topology */
 #define NODE_OFFLINE_TIMEOUT_MS(period_s)   ((3u * (uint32_t)(period_s) + 5u) * 1000u)
 #define NODE_STARTUP_GRACE_MS     60000
-#define NODE_MONITOR_PERIOD_MS    1000
+#define NODE_MONITOR_PERIOD_MS    500     /* T6: phat hien trong 14-14,5 s khi T = 3 s */
 
 typedef enum {
     NODE_STATE_UNKNOWN = 0,
