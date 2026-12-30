@@ -633,7 +633,7 @@ select:focus {
 /* Bottom Split */
 .split-bottom {
   display: grid;
-  grid-template-columns: 1.55fr 0.95fr;
+  grid-template-columns: minmax(0, 3fr) minmax(240px, 1fr);
   gap: 16px;
 }
 
