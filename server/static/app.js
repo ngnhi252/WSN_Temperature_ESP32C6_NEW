@@ -256,6 +256,7 @@
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     state.ws = ws;
 
+    state.lastMessageAt = Date.now();
     ws.onopen = () => {
       state.wsConnected = true;
       el.wsDot.className = "brand-dot live";
@@ -263,7 +264,9 @@
     };
 
     ws.onclose = () => {
+      if (state.ws !== ws) return;
       state.wsConnected = false;
+      renderAll();
       el.wsDot.className = "brand-dot error";
       el.wsStatusText.textContent = "Mất kết nối server — đang thử lại...";
       setTimeout(connectWs, 2000);
@@ -274,6 +277,7 @@
     };
 
     ws.onmessage = (ev) => {
+      state.lastMessageAt = Date.now();
       try {
         const msg = JSON.parse(ev.data);
         handleWsMessage(msg);
@@ -316,6 +320,7 @@
       renderControls();
       renderKpis();
       renderTopology();
+      renderNodeCards();
       return;
     }
 
@@ -324,6 +329,19 @@
       renderControls();
       renderKpis();
       renderTopology();
+      return;
+    }
+
+    if (msg.type === "nodes") {
+      msg.data.forEach((n) => state.nodesById.set(n.node_id, n));
+      renderAll();
+      return;
+    }
+
+    if (msg.type === "rtt") {
+      state.pdr = msg.pdr;
+      renderNodeCards();
+      renderPdrTable();
       return;
     }
 
@@ -779,6 +797,17 @@
   }
 
   // ---------------- Renderers ----------------
+  // Nguồn dữ liệu còn sống không: server + (cổng gateway hoặc giả lập)
+  function linkLost() {
+    return !state.wsConnected || !(state.simulator.enabled || state.serial.state === "connected");
+  }
+
+  // Trạng thái hiển thị: mất đường truyền thì không giữ ONLINE/OFFLINE từ dữ liệu cũ
+  function shownStatus(n) {
+    if (!linkLost()) return n.status;
+    return n.last_seen_epoch || n.status !== "unknown" ? "lost" : "unknown";
+  }
+
   function renderAll() {
     renderMeasure();
     renderKpis();
@@ -792,17 +821,21 @@
   function renderKpis() {
     const nodes = [...state.nodesById.values()];
     const total = nodes.length || 5;
-    const online = nodes.filter((n) => n.status === "online").length;
+    const online = nodes.filter((n) => shownStatus(n) === "online").length;
     const alarms = nodes.filter((n) => n.alarm).length;
     const sensorErrs = nodes.filter((n) => n.sensor_ok === false).length;
 
     el.kpiOnline.textContent = `${online} / ${total}`;
-    if (state.simulator.enabled) {
+    if (!state.wsConnected) {
+      el.kpiGatewayState.textContent = "Mất kết nối server";
+    } else if (state.simulator.enabled) {
       el.kpiGatewayState.textContent = `Nguồn: Giả lập (${state.simulator.interval_s}s/chu kỳ)`;
     } else if (state.serial.state === "connected") {
       el.kpiGatewayState.textContent = `Gateway: ${state.serial.port} (${state.serial.data_rx} gói JSON)`;
     } else if (state.serial.state === "connecting") {
       el.kpiGatewayState.textContent = `Gateway: Đang kết nối ${state.serial.port}...`;
+    } else if (state.serial.state === "error") {
+      el.kpiGatewayState.textContent = `Gateway: MẤT CỔNG ${state.serial.port}`;
     } else {
       el.kpiGatewayState.textContent = "Gateway: chưa kết nối";
     }
@@ -842,15 +875,19 @@
       const card = document.createElement("div");
       const classes = ["node-card"];
       if (state.selectedNodeId === n.node_id) classes.push("selected");
-      if (n.status === "offline") classes.push("state-offline");
+      const status = shownStatus(n);
+      if (status === "lost") classes.push("state-lost");
+      else if (status === "offline") classes.push("state-offline");
       else if (n.alarm || n.sensor_ok === false) classes.push("state-alarm");
       card.className = classes.join(" ");
       card.onclick = () => selectNodeFilter(n.node_id);
 
       const statusBadge =
-        n.status === "online"
+        status === "lost"
+          ? `<span class="badge badge-unknown">MẤT KẾT NỐI</span>`
+          : status === "online"
           ? `<span class="badge badge-online">ONLINE</span>`
-          : n.status === "offline"
+          : status === "offline"
           ? `<span class="badge badge-offline">OFFLINE</span>`
           : `<span class="badge badge-unknown">CHỜ DỮ LIỆU</span>`;
 
@@ -906,6 +943,7 @@
           <div>Relay: <strong>${n.relay_cnt ?? 0}</strong></div>
           <div>Pin: <strong>${n.vbat ? `${n.vbat} mV` : "—"}</strong></div>
           <div>Src: <strong>${n.src_addr || "—"}</strong></div>
+          <div style="grid-column:1/-1">${rttHtml(n.node_id)}</div>
           <div style="grid-column:1/-1" title="Gateway đo ở chặng cuối N→GW; mọi gói đều vào gateway qua N">
             RSSI/LQI chặng cuối N→GW: <strong>${n.rssi ?? "—"}${n.rssi != null ? " dBm" : ""} / ${n.lqi ?? "—"}</strong>
           </div>
@@ -913,6 +951,19 @@
       `;
       el.nodeCards.appendChild(card);
     }
+  }
+
+  function rttText(ms) {
+    if (ms === null || ms === undefined) return "Chưa đo";
+    return ms < 0 ? "Mất ACK" : `${ms} ms`;
+  }
+
+  function rttHtml(nodeId) {
+    const r = state.pdr.find((x) => x.node_id === nodeId) || {};
+    if (r.rtt_last === null || r.rtt_last === undefined) return `RTT: <strong>Chưa đo</strong>`;
+    const avg = r.rtt_avg_ms === null ? "—" : `${r.rtt_avg_ms} ms`;
+    return `RTT: <strong class="${r.rtt_last < 0 ? "err-text" : ""}">${rttText(r.rtt_last)}</strong>
+      · TB: <strong>${avg}</strong> · Mất ACK: <strong>${r.ack_lost_pct}%</strong>`;
   }
 
   // ---------------- Interactive SVG Topology ----------------
@@ -956,8 +1007,9 @@
       const live = state.nodesById.get(nd.id);
       let cls = "topo-edge";
       if (live) {
-        if (live.status === "online") cls += " online";
-        else if (live.status === "offline") cls += " offline";
+        const status = shownStatus(live);
+        if (status === "online") cls += " online";
+        else if (status === "offline") cls += " offline";
       }
       const midY = (p1.y + p2.y) / 2;
       const d = `M ${p1.x} ${p1.y} C ${p1.x} ${midY}, ${p2.x} ${midY}, ${p2.x} ${p2.y}`;
@@ -965,7 +1017,7 @@
     }
 
     // Nodes
-    const gwActive = state.serial.state === "connected" || state.simulator.enabled;
+    const gwActive = !linkLost();
     for (const nd of state.topology) {
       const pos = TOPO_POS[nd.id];
       if (!pos) continue;
@@ -985,7 +1037,10 @@
           ? state.serial.port
           : "0x0000";
       } else if (live) {
-        if (live.status === "offline") {
+        const status = shownStatus(live);
+        if (status === "lost") {
+          subLabel = "Mất kết nối";
+        } else if (status === "offline") {
           stroke = dark ? "#ef4444" : "#dc2626";
           fill = dark ? "#2a1219" : "#fee2e2";
           subLabel = "OFFLINE";
@@ -997,7 +1052,7 @@
             : live.temp !== null
             ? `${Number(live.temp).toFixed(1)}°C !`
             : "ALARM";
-        } else if (live.status === "online") {
+        } else if (status === "online") {
           stroke = dark ? "#22c55e" : "#16a34a";
           fill = dark ? "#112922" : "#dcfce7";
           subLabel = live.temp !== null ? `${Number(live.temp).toFixed(1)} °C` : "ONLINE";
@@ -1012,7 +1067,7 @@
       const nameColor = dark ? "#f8fafc" : "#0f172a";
       const subColor = dark ? "#cbd5e1" : "#334155";
       nodes.push(`
-        <g class="topo-node" data-node-id="${nd.id}">
+        <g class="topo-node" opacity="${!isGw && live && shownStatus(live) === "lost" ? 0.45 : 1}" data-node-id="${nd.id}">
           ${ring}
           <circle class="topo-circle" cx="${pos.x}" cy="${pos.y}" r="${r}" fill="${fill}" stroke="${stroke}" ${live && live.alarm ? 'filter="url(#glow)"' : ""}/>
           <text x="${pos.x}" y="${pos.y - 4}" text-anchor="middle" fill="${nameColor}" font-size="12" font-weight="700">${nd.name}</text>
@@ -1072,11 +1127,14 @@
   // ---------------- PDR Table ----------------
   function renderPdrTable() {
     el.pdrTableBody.innerHTML = "";
-    if (!state.pdr.length) {
-      el.pdrTableBody.innerHTML = `<tr><td colspan="13" style="text-align:center;color:#94a3b8;padding:18px">Chưa có dữ liệu thống kê</td></tr>`;
+    // Đang đo và có chọn node: chỉ hiện các node được chọn
+    const picked = state.measure.active ? state.measure.active.node_ids : [];
+    const rows = state.pdr.filter((r) => !picked.length || picked.includes(r.node_id));
+    if (!rows.length) {
+      el.pdrTableBody.innerHTML = `<tr><td colspan="17" style="text-align:center;color:#94a3b8;padding:18px">Chưa có dữ liệu thống kê</td></tr>`;
       return;
     }
-    for (const r of state.pdr) {
+    for (const r of rows) {
       const tr = document.createElement("tr");
       const verdictCls =
         r.verdict === "DAT"
@@ -1089,7 +1147,10 @@
           ? "ĐẠT"
           : r.verdict === "KHONG DAT"
           ? "KHÔNG ĐẠT"
+          : r.verdict === "DAT PDR, CHUA DO RTT"
+          ? "ĐẠT PDR, CHƯA ĐO RTT"
           : r.verdict;
+      const rttSeen = r.rtt_last !== null && r.rtt_last !== undefined;
 
       tr.innerHTML = `
         <td><strong>${r.name}</strong></td>
@@ -1101,6 +1162,10 @@
         <td>${r.max_consecutive_loss}</td>
         <td><strong>${r.pdr_pct !== null ? `${r.pdr_pct.toFixed(2)}%` : "—"}</strong></td>
         <td>${r.pdr_target !== null ? `≥${r.pdr_target}%` : "—"}</td>
+        <td>${rttSeen ? (r.rtt_avg_ms === null ? "Mất ACK" : `${r.rtt_avg_ms} ms`) : "Chưa đo"}</td>
+        <td>${r.rtt_max_ms !== null ? `${r.rtt_max_ms} ms` : "—"}</td>
+        <td>${r.rtt_target !== null ? `≤${r.rtt_target} ms` : "—"}</td>
+        <td>${rttSeen ? `${r.ack_lost} (${r.ack_lost_pct}%)` : "—"}</td>
         <td>${r.offline_count}</td>
         <td>${r.avg_detect_s !== null ? `${r.avg_detect_s}s` : "—"}</td>
         <td class="${verdictCls}">${verdictText}</td>
@@ -1386,6 +1451,13 @@
   // Periodic refresh of "X giây trước" labels
   setInterval(() => {
     if (state.nodesById.size) renderNodeCards();
+    // Server gửi nhịp mỗi 2 s. Im lặng quá 10 s (rút mạng LAN, treo máy) thì coi như mất server
+    if (state.wsConnected && Date.now() - state.lastMessageAt > 10000) {
+      const dead = state.ws;
+      dead.onclose();
+      state.ws = null;
+      dead.close();
+    }
   }, 2000);
 
   applyUiPrefs();

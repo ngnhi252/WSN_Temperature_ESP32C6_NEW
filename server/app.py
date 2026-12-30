@@ -193,10 +193,19 @@ def create_app(
                 ports.gateway.count_data()
                 handle_incoming(msg, now)
 
-    def on_port_status(_st: dict) -> None:
+    def on_source_change(name: str, alive: bool) -> None:
+        """Nguon du lieu gateway (cong that / gia lap) vua mat: khong giu ONLINE cu."""
+        if name == GATEWAY and not alive:
+            state.mark_link_lost()
+            blynk.queue_snapshot(state.nodes, state.get_pdr_summary())
+            ws_mgr.broadcast_threadsafe({"type": "nodes", "data": state.get_snapshot()["nodes"]})
+
+    def on_port_status(st: dict) -> None:
+        on_source_change(st["name"], st["state"] == "connected")
         ws_mgr.broadcast_threadsafe({"type": "ports_status", "data": ports.status()})
 
     def on_sim_status(st: dict) -> None:
+        on_source_change(GATEWAY, st["enabled"])
         ws_mgr.broadcast_threadsafe({"type": "simulator_status", "data": st})
 
     ports = PortManager(

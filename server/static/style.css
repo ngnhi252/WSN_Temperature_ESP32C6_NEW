@@ -420,6 +420,11 @@ select:focus {
   opacity: 0.9;
 }
 
+.node-card.state-lost {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+
 .node-card-top {
   display: flex;
   align-items: center;
@@ -481,6 +486,10 @@ select:focus {
 
 .node-temp.alarm-text {
   color: #b45309;
+}
+
+.node-meta strong.err-text {
+  color: var(--red);
 }
 
 .node-temp.err-text {

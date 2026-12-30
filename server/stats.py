@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Tuple
 from .topology import (
     NAME_TO_ID,
     PDR_TARGET_BY_HOP,
+    RTT_TARGET_BY_HOP,
     SENSOR_ERROR_NAMES,
     SENSOR_NODES,
     TOPOLOGY_BY_ID,
@@ -79,82 +80,99 @@ class NodeStats:
             self.offline_total += max(0.0, now - self.offline_since)
             self.offline_since = None
 
-    def compute(self, now: float) -> dict:
-        node = TOPOLOGY_BY_ID.get(self.node_id)
-        name = node.name if node else f"id{self.node_id}"
-        hop = self.hop if self.hop is not None else (node.hop if node else None)
-        pdr_target = PDR_TARGET_BY_HOP.get(hop) if hop is not None else None
-
-        if not self.segments:
-            offline_s = self.offline_total + (now - self.offline_since if self.offline_since else 0.0)
-            return {
-                "node_id": self.node_id,
-                "name": name,
-                "hop": hop,
-                "tx": 0,
-                "rx": 0,
-                "lost": 0,
-                "dup": self.dup,
-                "max_consecutive_loss": 0,
-                "pdr_pct": None,
-                "pdr_target": pdr_target,
-                "resets": 0,
-                "offline_count": self.offline_count,
-                "avg_detect_s": round(sum(self.detect_latencies) / len(self.detect_latencies), 2)
-                if self.detect_latencies
-                else None,
-                "offline_total_s": round(offline_s, 1) if self.offline_count else 0.0,
-                "verdict": "KHONG CO DU LIEU",
-                "note": "chua nhan goi nao",
-            }
-
+    def packet_counts(self) -> Tuple[int, int, int]:
+        """(so goi phat, so goi nhan, mat lien tiep lon nhat), giong NodeStats.result() cua wsn_node.py."""
         tx = rx = gap_max = 0
-        resets = len(self.segments) - 1
         for seg in self.segments:
-            first = min(seg["seen"])
-            last = max(seg["seen"])
-            got = sorted(seg["seen"].keys())
-            tx += last - first + 1
+            got = sorted(seg["seen"])
+            tx += got[-1] - got[0] + 1
             rx += len(got)
-            gaps = [b - a - 1 for a, b in zip(got, got[1:] + [last + 1])]
-            if gaps:
-                gap_max = max(gap_max, max(gaps))
+            gap_max = max([gap_max] + [b - a - 1 for a, b in zip(got, got[1:])])
+        return tx, rx, gap_max
 
-        pdr = round(100.0 * rx / tx, 2) if tx > 0 else None
+    @property
+    def resets(self) -> int:
+        return max(0, len(self.segments) - 1)
+
+    def rtt_summary(self) -> dict:
+        samples = len(self.rtt) + self.ack_lost
+        return {
+            "rtt_last": self.rtt_last,
+            "rtt_avg_ms": mean(self.rtt),
+            "rtt_max_ms": max(self.rtt) if self.rtt else None,
+            "rtt_target": RTT_TARGET_BY_HOP.get(self.hop),
+            "ack_lost": self.ack_lost,
+            "ack_lost_pct": round(100.0 * self.ack_lost / samples, 2) if samples else None,
+        }
+
+    def offline_seconds(self, now: float) -> float:
+        return self.offline_total + (now - self.offline_since if self.offline_since else 0.0)
+
+    def compute(self, now: float, test: str = "") -> dict:
+        node = TOPOLOGY_BY_ID.get(self.node_id)
+        pdr_target = PDR_TARGET_BY_HOP.get(self.hop)
+        tx, rx, gap_max = self.packet_counts()
+        pdr = round(100.0 * rx / tx, 2) if tx else None
+        rtt = self.rtt_summary()
+
         notes: List[str] = []
-        if resets > 0:
-            notes.append(f"node reset {resets} lan")
+        if not tx:
+            notes.append("chua nhan goi nao")
+        if self.resets:
+            notes.append(f"node reset {self.resets} lan")
         if 0 < tx < 100:
             notes.append("mau < 100 goi")
+        if not self.rtt:
+            notes.append("mat het ACK" if self.ack_lost else "chua do RTT")
 
-        if pdr is None:
-            verdict = "KHONG CO DU LIEU"
-        elif pdr_target is None:
-            verdict = "THIEU SO HOP"
-        else:
-            verdict = "DAT" if pdr >= pdr_target else "KHONG DAT"
-
-        offline_s = self.offline_total + (now - self.offline_since if self.offline_since else 0.0)
         return {
             "node_id": self.node_id,
-            "name": name,
-            "hop": hop,
+            "name": node.name if node else f"id{self.node_id}",
+            "hop": self.hop,
             "tx": tx,
             "rx": rx,
-            "lost": max(0, tx - rx),
+            "lost": tx - rx,
             "dup": self.dup,
             "max_consecutive_loss": gap_max,
             "pdr_pct": pdr,
             "pdr_target": pdr_target,
-            "resets": resets,
+            **rtt,
+            "resets": self.resets,
             "offline_count": self.offline_count,
-            "avg_detect_s": round(sum(self.detect_latencies) / len(self.detect_latencies), 2)
-            if self.detect_latencies
-            else None,
-            "offline_total_s": round(offline_s, 1) if self.offline_count else 0.0,
-            "verdict": verdict,
+            "avg_detect_s": mean(self.detect_latencies, 2),
+            "offline_total_s": round(self.offline_seconds(now), 1) if self.offline_count else 0.0,
+            "verdict": verdict(test, pdr, pdr_target, rtt["rtt_avg_ms"], rtt["rtt_target"], self.ack_lost),
             "note": "; ".join(notes),
         }
+
+
+def mean(values: List[float], digits: int = 1) -> Optional[float]:
+    return round(sum(values) / len(values), digits) if values else None
+
+
+def verdict(
+    test: str,
+    pdr: Optional[float],
+    pdr_goal: Optional[float],
+    rtt_avg: Optional[float],
+    rtt_goal: Optional[float],
+    ack_lost: int,
+) -> str:
+    """Ket luan nhu wsn_node.py; rieng T2, T3, T4 bat buoc phai co RTT moi duoc "DAT"."""
+    if pdr is None:
+        return "KHONG CO DU LIEU"
+    if test == "T6":
+        return "XEM THOI GIAN PHAT HIEN"
+    if pdr_goal is None:
+        return "THIEU SO HOP"
+    if pdr < pdr_goal:
+        return "KHONG DAT"
+    if rtt_avg is not None:
+        return "DAT" if rtt_avg <= rtt_goal else "KHONG DAT"
+    if test in ("T2", "T3", "T4"):
+        # Co doc cong node ma mat het ACK / khong co mau RTT nao
+        return "KHONG DAT" if ack_lost else "DAT PDR, CHUA DO RTT"
+    return "DAT"
 
 
 class NetworkState:
@@ -221,6 +239,16 @@ class NetworkState:
             self.stats = {n.id: NodeStats(n.id, n.hop) for n in SENSOR_NODES}
             self.events = []
             return {"session_id": self.session_id, "session_start": self.session_start}
+
+    def mark_link_lost(self) -> None:
+        """Mat cong gateway (hoac tat gia lap): trang thai node khong con dang tin.
+
+        Khi cong noi lai, node chi ONLINE sau khi co goi moi hoac gateway bao node_status.
+        """
+        with self._lock:
+            for node in self.nodes.values():
+                node["status"] = "unknown"
+                node["status_reason"] = "gateway_lost"
 
     def _push_event(self, level: str, kind: str, node_id: int, name: str, message: str, pc_time: str, now: float) -> dict:
         evt = {
@@ -488,7 +516,7 @@ class NetworkState:
             ids = [i for i in known_order if i in self.stats] + sorted(
                 i for i in self.stats if i not in known_order
             )
-            return [self.stats[i].compute(now) for i in ids]
+            return [self.stats[i].compute(now, self.test) for i in ids]
 
     def get_snapshot(self) -> dict:
         with self._lock:
@@ -498,7 +526,7 @@ class NetworkState:
                 i for i in self.nodes if i not in known_order
             )
             nodes_list = [dict(self.nodes[i]) for i in ids]
-            pdr_list = [self.stats[i].compute(now) for i in ids if i in self.stats]
+            pdr_list = [self.stats[i].compute(now, self.test) for i in ids if i in self.stats]
             return {
                 "session_id": self.session_id,
                 "session_start": self.session_start,
