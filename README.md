@@ -46,6 +46,7 @@ wsn_temperature_new/
 │   └── data/                       # wsn_dashboard.db, blynk_config.json có token (bị .gitignore)
 ├── tools/build_node.ps1            # Build (và nạp + monitor) cho một node
 ├── tools/run_dashboard.ps1         # Chạy dashboard
+├── tieu_chi.py                     # Chỉ tiêu và cách kết luận từng bài test, theo báo cáo
 ├── wsn_node.py                     # Logger + báo cáo PDR/RTT trên PC (T1–T6)
 └── wsn_logs/                       # Kết quả đo (bị .gitignore)
 ```
@@ -80,11 +81,11 @@ graph BT
 | Tên | ID | Tầng | Vai trò | Cha | Ngưỡng cảnh báo (°C) | Chu kỳ `period_s` | Tham số `-Node` | File cfg |
 |---|---:|---:|---|---|---|---:|---|---|
 | GW | 0 | 0 | Coordinator | — | — | — | (project gateway) | — |
-| N | 3 | 1 | Router | GW | 18 – 30 | 5 s | `n` | `n.defaults` |
+| N | 3 | 1 | Router | GW | 18 – 40 | 5 s | `n` | `n.defaults` |
 | N1 | 1 | 2 | Router | N | 18 – 30 | 5 s | `n1` | `n1.defaults` |
-| N2 | 2 | 2 | Router | N | 18 – 25 | 5 s | `n2` | `n2.defaults` |
-| N1.1 | 5 | 3 | End Device | N1 | 18 – 30 | 5 s | `n1_1` | `n1_1.defaults` |
-| N2.1 | 6 | 3 | End Device | N2 | 18 – 25 | 5 s | `n2_1` | `n2_1.defaults` |
+| N2 | 2 | 2 | Router | N | ≤ 35 | 5 s | `n2` | `n2.defaults` |
+| N1.1 | 5 | 3 | End Device | N1 | 18 – 26 | 5 s | `n1_1` | `n1_1.defaults` |
+| N2.1 | 6 | 3 | End Device | N2 | ≤ 45 | 5 s | `n2_1` | `n2_1.defaults` |
 
 ID 4 được để trống (trước đây dành cho N4). Cột `period_s` là chu kỳ gửi của từng node. Node đọc cột này để biết bao lâu gửi một lần; gateway đọc cùng cột này để tính timeout offline của từng node. Đổi chu kỳ thì phải nạp lại **cả node lẫn gateway**.
 
@@ -500,7 +501,7 @@ wsn_alarm_update(temp)
       └─ ◆ low+hyst ≤ temp ≤ high−hyst ──► active = false, exceed_count = 0   (TẮT)
   return active
 
-Ví dụ N (18–30 °C): 31 °C → chưa bật ; 31 °C lần nữa → BẬT ; 30 °C → vẫn BẬT ; 29 °C → TẮT
+Ví dụ N1 (18–30 °C): 31 °C → chưa bật ; 31 °C lần nữa → BẬT ; 30 °C → vẫn BẬT ; 29 °C → TẮT
                     31 °C → 25 °C → 31 °C → chưa bật (không liên tiếp)
 ```
 
@@ -759,7 +760,7 @@ quay về thư mục ban đầu
 | ID node | theo bảng mục 2 | `CONFIG_WSN_NODE_ID` – `cfg/<node>.defaults` |
 | Địa chỉ cha | short address | `CONFIG_WSN_PARENT_ADDR` – `cfg/<node>.defaults` |
 | Chân DATA DHT11 | GPIO 4 | `CONFIG_WSN_DHT_GPIO` – `Kconfig.projbuild` |
-| Chu kỳ gửi | 5 s mỗi node | cột `period_s` – `wsn_topology.c` (node và gateway cùng đọc) |
+| Chu kỳ gửi | 5 s mỗi node | `WSN_PERIOD_S` – `wsn_topology.h` (node và gateway cùng đọc) |
 | Timeout offline / grace lúc khởi động | 3 × `period_s` + 5 s (20 s) / 60 s | `NODE_OFFLINE_TIMEOUT_MS(period_s)`, `NODE_STARTUP_GRACE_MS` – `gateway_coordinator/main/main.c` |
 | Cảnh báo: số lần vượt liên tiếp / hysteresis | 2 lần / 1 °C | `WSN_ALARM_CONFIRM_COUNT` – `wsn_alarm.h`; `ALARM_HYST_C` – `node/main/main.c` |
 | Ngưỡng nhiệt từng node | xem mục 2 | `wsn_topology.c` |
@@ -859,7 +860,7 @@ Script lần lượt làm các việc sau:
 
 Muốn đổi chân GPIO cho một node, thêm `CONFIG_WSN_DHT_GPIO=<n>` vào `cfg/<node>.defaults`. Muốn đổi cho tất cả node thì thêm vào `firmware/node/sdkconfig.defaults`.
 
-Muốn đổi **chu kỳ gửi**, sửa cột `period_s` của node đó trong `components/wsn_topology/wsn_topology.c`, rồi build và nạp lại **cả node đó lẫn gateway** (gateway dùng cùng giá trị để tính timeout offline). Chu kỳ phải lớn hơn thời gian một vòng: đọc DHT11 (tới ~3,4 s khi lỗi) + chờ ACK (tới 2 s).
+Muốn đổi **chu kỳ gửi**, sửa `WSN_PERIOD_S` trong `components/wsn_topology/include/wsn_topology.h` (T1–T5, T8: 5; T6: 3; T7: 30 rồi 120), rồi build và nạp lại **mọi node đang dùng và gateway** (gateway dùng cùng giá trị để tính timeout offline). Chu kỳ phải lớn hơn thời gian một vòng: đọc DHT11 (tới ~3,4 s khi lỗi) + chờ ACK (tới 2 s).
 
 ### 6.3 Log cần để ý trên node
 
@@ -994,10 +995,13 @@ Giá trị `ket_qua`:
 | Giá trị | Điều kiện |
 |---|---|
 | `KHONG CO DU LIEU` | Không nhận được packet nào từ node. |
-| `XEM THOI GIAN PHAT HIEN` | Bài test là T6. |
-| `CHUA DU MAU` | Có `--expected` nhưng chưa nhận đủ số packet đó. |
+| `GHI SO LIEU` | T4, T5: chỉ so sánh giữa các kịch bản. |
+| `XEM THOI GIAN` | T6: xem thời gian phát hiện (< 15 s) và phục hồi. |
+| `XEM TIEU CHI RIENG` | T1, T7, T8: không xét theo PDR/RTT. |
+| `CHUA DU MAU (x/100)` | T2, T3: dưới 100 packet nguồn. |
+| `DAT PDR, CHUA DU MAU RTT (x/100)` | T2, T3: PDR đạt nhưng dưới 100 mẫu RTT hợp lệ. |
 | `THIEU SO HOP` | Không biết node có bao nhiêu hop. |
-| `DAT` / `KHONG DAT` | So PDR với `PDR_TARGET`; nếu có RTT hợp lệ thì `rtt_tb_ms` phải ≤ `RTT_TARGET`. Không có RTT thì chỉ xét PDR và ghi chú "chua do RTT". |
+| `DAT` / `KHONG DAT` | T2, T3: PDR và `rtt_tb_ms` cùng đạt chỉ tiêu theo số hop trong `tieu_chi.py`. −1 không tính vào trung bình. |
 
 Nếu `0 < tx < 100`, cột `ghi_chu` có thêm "mau duoi 100 goi".
 
@@ -1009,7 +1013,7 @@ Nếu `0 < tx < 100`, cột `ghi_chu` có thêm "mau duoi 100 goi".
 |---|---|
 | Cây mạng, ID, vai trò, ngưỡng nhiệt | `wsn_topology.c` (bảng `s_topo`) và `wsn_topology.h`. Đồng bộ thêm `NODES`/`TOPO_HOP` trong `wsn_node.py`, `TOPOLOGY_LIST` trong `server/topology.py` (dashboard), danh sách `ValidateSet` cùng quy tắc chọn vai trò trong `build_node.ps1`, và các file `cfg/*.defaults`. |
 | Kênh, cluster, định dạng packet, flags | `wsn_protocol.h` (phải build lại **cả** gateway và mọi node). |
-| Chu kỳ gửi | Cột `period_s` trong `wsn_topology.c`; nạp lại **cả node lẫn gateway**. |
+| Chu kỳ gửi | `WSN_PERIOD_S` trong `wsn_topology.h`; nạp lại **cả node lẫn gateway**. |
 | Deep sleep End Device | `CONFIG_WSN_DEEP_SLEEP` trong `cfg/role_ed.defaults` (mục 6.5). |
 | Thời gian chờ APP_ACK | `ACK_WAIT_MS` – `node/main/main.c`. |
 | Chân DHT11 | `CONFIG_WSN_DHT_GPIO`. |
@@ -1081,7 +1085,7 @@ Muốn thử 3 hop thì thay bằng `--nodes 5 --node-ports "N=COM7,N1=COM10,N1.
 
 ### T4 – Tải đa nút
 
-Chạy 3 kịch bản; trước mỗi kịch bản chỉ cấp nguồn cho gateway và các node trong kịch bản đó:
+Chạy 5 kịch bản (T = 5 s); trước mỗi kịch bản chỉ cấp nguồn cho gateway và các node trong kịch bản đó:
 
 ```powershell
 # Chi N
@@ -1090,17 +1094,21 @@ py wsn_node.py --port COM12 --test T4 --scenario tai_1 --nodes 3 --expected 100 
 py wsn_node.py --port COM12 --test T4 --scenario tai_2 --nodes 3,1 --expected 100 --node-ports "N=COM7,N1=COM10"
 # N + N1 + N2
 py wsn_node.py --port COM12 --test T4 --scenario tai_3 --nodes 3,1,2 --expected 100 --node-ports "N=COM7,N1=COM10,N2=COM8"
+# + N1.1
+py wsn_node.py --port COM12 --test T4 --scenario tai_4 --nodes 3,1,2,5 --expected 100 --node-ports "N=COM7,N1=COM10,N2=COM8,N1.1=COM11"
+# + N2.1
+py wsn_node.py --port COM12 --test T4 --scenario tai_5 --nodes 3,1,2,5,6 --expected 100 --node-ports "N=COM7,N1=COM10,N2=COM8,N1.1=COM11,N2.1=COM5"
 ```
 
-N là relay của mọi node nên luôn phải bật, và N cũng tự gửi số đo. So sánh `pdr_pct`, `rtt_tb_ms`, `so_ack_mat` của các dòng `tai_1`, `tai_2`, `tai_3` trong `tong_hop.csv`.
+N là relay của mọi node nên luôn phải bật, và N cũng tự gửi số đo. So sánh `pdr_pct`, `rtt_tb_ms`, `so_ack_mat` của các dòng `tai_1` đến `tai_5` trong `tong_hop.csv`.
 
 ### T5 – Vị trí, vật cản
 
 Mỗi vị trí hoặc vật cản là một kịch bản; giữ nguyên các node khác:
 
 ```powershell
-py wsn_node.py --port COM12 --test T5 --scenario thang --distance 2 --nodes 3 --expected 50 --node-ports "N=COM7"
-py wsn_node.py --port COM12 --test T5 --scenario xuyen_tuong --distance 5 --nodes 3 --expected 50 --node-ports "N=COM7"
+py wsn_node.py --port COM12 --test T5 --scenario thang --distance 2 --nodes 3 --expected 100 --node-ports "N=COM7"
+py wsn_node.py --port COM12 --test T5 --scenario xuyen_tuong --distance 5 --nodes 3 --expected 100 --node-ports "N=COM7"
 ```
 
 `rssi_tb_dbm`, `lqi_tb` trong `summary.csv` chỉ có cho N (chặng N→GW). Muốn đo link N1→N hay N1.1→N1, dời node con, mở cổng của node cha bằng `--node-ports` và lọc RSSI/LQI trong log của node cha:
@@ -1117,11 +1125,12 @@ Ví dụ tắt relay N1 (node con N1.1 mất đường lên):
 py wsn_node.py --port COM12 --test T6 --scenario tat_N1 --nodes 1,5 --node-ports "N1.1=COM11"
 ```
 
+0. Đặt `WSN_PERIOD_S` = 3, nạp lại gateway và mọi node. Đo xong trả về 5 và nạp lại.
 1. Chạy ổn định ít nhất 2 phút.
-2. Rút nguồn N1, ghi lại giờ. Sau khoảng 20 s (3 × chu kỳ + 5 s) logger in `[STATUS] ... N1 -> OFFLINE`, sau đó tới N1.1. Gateway in `NODE_OFFLINE | N1 | nghi mat relay ...` vào `log_GW.txt`.
+2. Rút nguồn N1, ghi lại giờ. Trong vòng 15 s (3 × chu kỳ + 5 s = 14 s) logger in `[STATUS] ... N1 -> OFFLINE`, sau đó tới N1.1. Gateway in `NODE_OFFLINE | N1 | nghi mat relay ...` vào `log_GW.txt`.
 3. Cắm lại N1, ghi lại giờ, chờ `ONLINE` của cả N1 và N1.1, rồi Ctrl+C.
 
-Kết quả: `so_lan_offline`, `phat_hien_mat_s` (tuổi gói cuối lúc gateway báo, khoảng 20 s), `thoi_gian_offline_s`. Thời gian phục hồi = giờ dòng `ONLINE` trong `log_GW.txt` trừ giờ cắm lại N1. Đường đi cố định nên N1.1 không tự chuyển sang cha khác. Vài ACK đầu sau khi relay khởi động lại có thể bị `-1` hoặc đến muộn (xem `tom_tat_thay_doi.md`).
+Kết quả: `so_lan_offline`, `phat_hien_mat_s` (tuổi gói cuối lúc gateway báo, khoảng 14–14,5 s; mục tiêu < 15 s), `thoi_gian_offline_s`. Thời gian phục hồi = giờ dòng `ONLINE` trong `log_GW.txt` trừ giờ cắm lại N1. Đường đi cố định nên N1.1 không tự chuyển sang cha khác. Vài ACK đầu sau khi relay khởi động lại có thể bị `-1` hoặc đến muộn (xem `tom_tat_thay_doi.md`).
 
 ### T7 – Năng lượng
 
@@ -1131,7 +1140,7 @@ Không có lệnh phần mềm riêng: đo dòng bằng đồng hồ, điện tr
 py wsn_node.py --port COM12 --test T7 --scenario chu_ky_30s --nodes 5 --node-ports "N1.1=COM11"
 ```
 
-Dòng trung bình `I_tb = (I_thuc · t_thuc + I_ngu · t_ngu) / T`, tuổi thọ ≈ dung lượng pin (mAh) / `I_tb`. So sánh 2 chu kỳ (ví dụ 30 s và 60 s) bằng cách sửa `period_s` của N1.1 trong `wsn_topology.c`, rồi nạp lại **cả N1.1 và gateway**.
+Dòng trung bình `I_tb = (I_thuc · t_thuc + I_ngu · t_ngu) / T`, tuổi thọ ≈ dung lượng pin (mAh) / `I_tb`. So sánh 2 chu kỳ 30 s và 120 s bằng cách sửa `WSN_PERIOD_S` trong `wsn_topology.h`, rồi nạp lại **cả N1.1 và gateway**.
 
 ### T8 – Tích hợp và dashboard
 

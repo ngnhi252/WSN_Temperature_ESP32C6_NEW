@@ -69,6 +69,14 @@ Các vấn đề quan sát được:
 - **Hai chặng tới End Device (N1.1, N2.1) có LQI thấp**, nên đặt gần node cha hơn.
 - **Một board chưa nạp lại** từng chạy code cũ với tên N2, làm trùng `node_id`. Đã xử lý bằng cách nạp lại thành N2.1.
 
+### 1.5 Sửa theo báo cáo (30/12/2026)
+
+- **Relay chờ 50 ms trước khi chuyển tiếp** (`RELAY_TX_DELAY_MS`). Log 30/12: 74/96 gói N1 và 78/95 ACK của N1 bị trễ khoảng 3 s khi N chuyển hộ; gửi trực tiếp thì nhanh. **Chưa thử trên mạch.**
+- **Ngưỡng ALARM theo mục 3.7:** N 18–40, N1 18–30, N1.1 18–26, N2 ≤ 35, N2.1 ≤ 45 °C. Không có mức WARN.
+- **Chu kỳ gửi** nằm ở một chỗ, `WSN_PERIOD_S`: T1–T5, T8 là 5 s; T6 là 3 s; T7 là 30 s và 120 s.
+- **T6:** gateway quét mỗi 0,5 s, báo OFFLINE sau 14–14,5 s kể từ gói cuối (mục tiêu < 15 s).
+- **Kết luận theo báo cáo** (`tieu_chi.py`): chỉ T2, T3 xét PDR và RTT, cần ≥ 100 gói và ≥ 100 mẫu RTT.
+
 ---
 
 ## 2. Đối chiếu với các bài kiểm thử T1–T8
@@ -102,7 +110,7 @@ Dashboard FastAPI được chép vào và sửa cho khớp firmware (ngưỡng, 
 - **Firmware (tùy chọn):** in mốc thời gian thức và ngủ mỗi chu kỳ để tính dòng trung bình:
   `I_tb = (I_active·t_active + I_sleep·t_sleep) / T`.
 - **Thử deep sleep trên mạch:** bật `CONFIG_WSN_DEEP_SLEEP=y` trong `cfg/role_ed.defaults`, build lại N1.1 và N2.1.
-- **So sánh 2 chu kỳ:** ví dụ 5 s và 30 s. Sửa `period_s` trong `wsn_topology.c` rồi build lại cả gateway và node.
+- **So sánh 2 chu kỳ:** 30 s và 120 s. Sửa `WSN_PERIOD_S` trong `wsn_topology.h` rồi build lại cả gateway và node.
 
 ### 3.4 Phần cứng và bố trí
 
@@ -113,7 +121,7 @@ Dashboard FastAPI được chép vào và sửa cho khớp firmware (ngưỡng, 
 ### 3.5 Vấn đề đã biết, chưa sửa (ghi vào báo cáo)
 
 - **ACK đến trễ 3–30 s sau khi relay khởi động lại.** Code ứng dụng không giữ ACK lại (`tx_task` gửi ngay, không thử lại), nên độ trễ nằm ở stack Zigbee. Relay vừa khởi động lại có neighbor/routing table trống, phải tìm route hoặc chờ Link Status (15 s một lần) mới gửi được unicast xuống node con, và frame được giữ lại chờ route. Ngoài ra relay quên địa chỉ node con (`s_child_short`, chỉ học lại từ gói DATA kế tiếp), nên ACK đầu tiên của mỗi node con bị `ACK_DROP`. Node nguồn chỉ chờ ACK 2 s nên ghi RTT = −1. Reset node con làm nó gửi Device_annce và Link Status mới, nên hết ngay (suy luận, cần sniffer để xác nhận).
-- **Deep sleep với chu kỳ 5 s:** mỗi lần thức mất khoảng 1–2,5 s (khởi động, rejoin, đo, chờ ACK), trường hợp xấu tới khoảng 20 s. Chu kỳ 5 s gần như không tiết kiệm được và có thể làm gateway báo offline sai nếu một lần vào mạng thất bại. Nên đo T7 với 30 s và 60 s, và nạp lại cả gateway khi đổi `period_s`.
+- **Deep sleep với chu kỳ 5 s:** mỗi lần thức mất khoảng 1–2,5 s (khởi động, rejoin, đo, chờ ACK), trường hợp xấu tới khoảng 20 s. Chu kỳ 5 s gần như không tiết kiệm được và có thể làm gateway báo offline sai nếu một lần vào mạng thất bại. Đo T7 với 30 s và 120 s, và nạp lại cả gateway khi đổi `WSN_PERIOD_S`.
 
 ### 3.6 Đo đạc và minh chứng (làm thủ công)
 

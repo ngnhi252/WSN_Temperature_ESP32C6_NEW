@@ -9,6 +9,8 @@ import threading
 import time
 from datetime import datetime
 
+from tieu_chi import PDR_TARGET, RTT_TARGET, ket_luan
+
 try:
     import serial
 except ImportError:
@@ -20,9 +22,6 @@ NODES = {1: "N1", 2: "N2", 3: "N", 5: "N1.1", 6: "N2.1"}
 NAME_TO_ID = {name: nid for nid, name in NODES.items()}  # ten trong dong RTT_CSV -> ID
 # So hop theo cay GW <- N <- N1, N2 ; N1 <- N1.1 ; N2 <- N2.1
 TOPO_HOP = {3: 1, 1: 2, 2: 2, 5: 3, 6: 3}
-# Chi tieu theo so hop (doi tai day neu giang vien duyet so khac)
-PDR_TARGET = {1: 95.0, 2: 90.0, 3: 90.0}
-RTT_TARGET = {1: 300, 2: 500, 3: 600}
 
 CSV_FIELDS = [
     "pc_time", "pc_epoch", "scenario", "node_id", "name", "seq", "ts", "temp",
@@ -34,7 +33,7 @@ SUMMARY_FIELDS = [
     "test", "scenario", "bat_dau", "thoi_gian_s", "node_id", "name", "hop",
     "khoang_cach_m", "so_goi_phat", "so_goi_nhan", "so_goi_mat", "so_goi_trung",
     "mat_lien_tiep_max", "pdr_pct", "pdr_muc_tieu", "rtt_tb_ms", "rtt_max_ms",
-    "so_ack_mat", "rtt_muc_tieu_ms", "rssi_tb_dbm", "lqi_tb", "so_lan_offline",
+    "so_mau_rtt", "so_ack_mat", "rtt_muc_tieu_ms", "rssi_tb_dbm", "lqi_tb", "so_lan_offline",
     "phat_hien_mat_s", "thoi_gian_offline_s", "ket_qua", "ghi_chu",
 ]
 
@@ -313,18 +312,7 @@ class Run:
             rtt_avg = avg(s.rtt)
             one_hop = TOPO_HOP.get(node_id) == 1
 
-            if not tx:
-                verdict = "KHONG CO DU LIEU"
-            elif a.test.upper() == "T6":
-                verdict = "XEM THOI GIAN PHAT HIEN"
-            elif a.expected and tx < a.expected:
-                verdict = "CHUA DU MAU"
-            elif pdr_goal == "":
-                verdict = "THIEU SO HOP"
-            else:
-                # Co RTT thi xet ca RTT, khong co thi chi xet PDR (ghi chu "chua do RTT")
-                passed = pdr >= pdr_goal and (rtt_avg == "" or rtt_avg <= rtt_goal)
-                verdict = "DAT" if passed else "KHONG DAT"
+            verdict = ket_luan(a.test, s.hop, tx, rx, s.rtt)
 
             offline = s.offline_total + (now - s.offline_since if s.offline_since else 0)
             rows.append({
@@ -337,7 +325,7 @@ class Run:
                 "so_goi_trung": s.dup, "mat_lien_tiep_max": gap,
                 "pdr_pct": pdr, "pdr_muc_tieu": pdr_goal,
                 "rtt_tb_ms": rtt_avg, "rtt_max_ms": max(s.rtt) if s.rtt else "",
-                "so_ack_mat": s.ack_lost,
+                "so_mau_rtt": len(s.rtt), "so_ack_mat": s.ack_lost,
                 "rtt_muc_tieu_ms": rtt_goal,
                 # RSSI/LQI trong JSON la cua chang cuoi N -> GW: chi co nghia cho node 1 hop (N)
                 "rssi_tb_dbm": avg(s.rssi) if one_hop else "",
@@ -396,7 +384,7 @@ class Run:
             rtt = (f"RTT tb={r['rtt_tb_ms']} ms max={r['rtt_max_ms']} ms"
                    if r["rtt_tb_ms"] != "" else "RTT -")
             print(f"{r['name']:5} hop={r['hop']} | nhan {r['so_goi_nhan']}/{r['so_goi_phat']} "
-                  f"| PDR={r['pdr_pct']}% | {rtt} | ack mat={r['so_ack_mat']} "
+                  f"| PDR={r['pdr_pct']}% | {rtt} | mau RTT={r['so_mau_rtt']} ack mat={r['so_ack_mat']} "
                   f"| trung={r['so_goi_trung']} | {r['ket_qua']} {r['ghi_chu']}")
 
         for f in list(self.files.values()) + list(self.raw_files.values()):
