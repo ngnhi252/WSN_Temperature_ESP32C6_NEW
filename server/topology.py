@@ -30,6 +30,13 @@ PDR_TARGET_BY_HOP: Dict[int, float] = {
 }
 
 
+RTT_TARGET_BY_HOP: Dict[int, int] = {
+    1: 300,
+    2: 500,
+    3: 600,
+}
+
+
 @dataclass(frozen=True)
 class NodeDef:
     id: int
@@ -68,6 +75,9 @@ TOPOLOGY_LIST: List[NodeDef] = [
 ]
 
 TOPOLOGY_BY_ID: Dict[int, NodeDef] = {n.id: n for n in TOPOLOGY_LIST}
+# Ten trong dong RTT_CSV -> ID; nhan ca ten cu N1_1, N2_1
+NAME_TO_ID: Dict[str, int] = {n.name: n.id for n in TOPOLOGY_LIST}
+NAME_TO_ID.update({n.name.replace(".", "_"): n.id for n in TOPOLOGY_LIST})
 SENSOR_NODES: List[NodeDef] = [n for n in TOPOLOGY_LIST if n.role != "coordinator"]
 
 

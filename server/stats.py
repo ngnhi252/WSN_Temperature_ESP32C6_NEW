@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 from .topology import (
+    NAME_TO_ID,
     PDR_TARGET_BY_HOP,
     SENSOR_ERROR_NAMES,
     SENSOR_NODES,
@@ -29,6 +30,16 @@ class NodeStats:
         self.offline_since: Optional[float] = None
         self.offline_total = 0.0
         self.detect_latencies: List[float] = []
+        self.rtt: List[int] = []  # chi RTT hop le
+        self.ack_lost = 0  # so mau RTT_CSV = -1
+        self.rtt_last: Optional[int] = None  # mau moi nhat, ke ca -1
+
+    def add_rtt(self, rtt_ms: int) -> None:
+        self.rtt_last = rtt_ms
+        if rtt_ms < 0:
+            self.ack_lost += 1
+        else:
+            self.rtt.append(rtt_ms)
 
     def add_seq(self, seq: int, ts: Optional[int]) -> Tuple[bool, bool]:
         """Register packet sequence.
@@ -405,6 +416,23 @@ class NetworkState:
                 "path": get_path_to_gw(node_id),
             }
             return row, generated_events
+
+    def apply_rtt(self, name: str, seq: int, rtt_ms: int, now: float) -> dict:
+        """Mot mau RTT_CSV tu cong node. Tra ve dong cho bang rtt / rtt.csv."""
+        node_id = NAME_TO_ID.get(name)
+        with self._lock:
+            if node_id in self.stats:
+                self.stats[node_id].add_rtt(rtt_ms)
+            return {
+                "session_id": self.session_id,
+                "pc_time": datetime.fromtimestamp(now).isoformat(timespec="milliseconds"),
+                "pc_epoch": round(now, 3),
+                "node_id": node_id,
+                "node": TOPOLOGY_BY_ID[node_id].name if node_id is not None else name,
+                "seq": seq,
+                "rtt_ms": rtt_ms,
+                "ack_lost": 1 if rtt_ms < 0 else 0,
+            }
 
     def apply_node_status(self, msg: dict, now: float) -> Tuple[dict, dict]:
         """Process a Gateway node_status JSON message. Returns (status_row, event)."""

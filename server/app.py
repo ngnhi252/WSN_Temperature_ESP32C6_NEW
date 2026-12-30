@@ -16,7 +16,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .blynk import BlynkBridge
-from .database import SUMMARY_CSV_FIELDS, TELEMETRY_CSV_FIELDS, WsnDatabase, rows_to_csv_bytes
+from .database import (
+    RTT_MATCH_WINDOW_S,
+    SESSION_TELEMETRY_FIELDS,
+    SUMMARY_CSV_FIELDS,
+    WsnDatabase,
+    merge_rtt,
+    rows_to_csv_bytes,
+)
 from .ingest import DemoSimulator, list_serial_ports, parse_gateway_line, parse_rtt_line
 from .measure import MeasureError, MeasureManager
 from .ports import GATEWAY, PortError, PortManager
@@ -162,7 +169,11 @@ def create_app(
         sample = parse_rtt_line(line)
         if sample is None:
             return
-        rtt_name = sample[0].replace("_", ".")
+        row = state.apply_rtt(*sample, now)
+        db.insert_rtt(row)
+        measure.on_row("rtt.csv", row)
+        ws_mgr.broadcast_threadsafe({"type": "rtt", "data": row, "pdr": state.get_pdr_summary()})
+        rtt_name = row["node"]
         reader = ports.readers.get(name)
         if reader is not None:
             reader.count_data()
@@ -374,7 +385,13 @@ def create_app(
         since_epoch = (time.time() - minutes * 60) if (minutes and minutes > 0) else None
         sid = state.session_id if session_only else None
         rows = db.query_telemetry_rows(node_id=node_id, since_epoch=since_epoch, session_id=sid)
-        data = rows_to_csv_bytes(rows, TELEMETRY_CSV_FIELDS)
+        rtt_since = since_epoch - RTT_MATCH_WINDOW_S if since_epoch else None
+        merge_rtt(rows, db.query_rtt_rows(since_epoch=rtt_since, session_id=sid))
+        sessions = db.query_sessions()
+        for r in rows:
+            info = sessions.get(r["session_id"], {})
+            r.update({k: info.get(k) for k in ("test", "scenario", "distance_m")})
+        data = rows_to_csv_bytes(rows, SESSION_TELEMETRY_FIELDS)
         filename = f"wsn_telemetry_{state.session_id}.csv"
         return Response(
             content=data,

@@ -7,7 +7,8 @@ import io
 import os
 import sqlite3
 import threading
-from typing import Iterable, List, Optional
+from collections import defaultdict
+from typing import Dict, Iterable, List, Optional, Tuple
 
 TELEMETRY_CSV_FIELDS = [
     "session_id",
@@ -157,6 +158,23 @@ class WsnDatabase:
                 )
                 """
             )
+            # RTT do node nguon in ra (RTT_CSV); -1 = mat ACK. Bang rieng, khong dung toi telemetry
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rtt (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT,
+                    pc_time TEXT NOT NULL,
+                    pc_epoch REAL NOT NULL,
+                    node_id INTEGER,
+                    node TEXT,
+                    seq INTEGER,
+                    rtt_ms INTEGER
+                )
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_rtt_session ON rtt(session_id)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_rtt_epoch ON rtt(pc_epoch)")
             # Moi phien do (nut "Bat dau do") mot dong; du lieu ngoai luc do khong co dong nao
             cur.execute(
                 """
@@ -193,6 +211,46 @@ class WsnDatabase:
                 [row.get(k) for k in cols],
             )
             self._conn.commit()
+
+    def insert_rtt(self, row: dict) -> None:
+        cols = ["session_id", "pc_time", "pc_epoch", "node_id", "node", "seq", "rtt_ms"]
+        with self._lock:
+            self._conn.execute(
+                f"INSERT INTO rtt ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                [row.get(k) for k in cols],
+            )
+            self._conn.commit()
+
+    def query_rtt_rows(
+        self, since_epoch: Optional[float] = None, session_id: Optional[str] = None
+    ) -> List[dict]:
+        """RTT kem thong tin phien (test, scenario, distance_m)."""
+        clauses, params = ["1=1"], []
+        if since_epoch is not None:
+            clauses.append("r.pc_epoch >= ?")
+            params.append(since_epoch)
+        if session_id:
+            clauses.append("r.session_id = ?")
+            params.append(session_id)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT r.*, s.test, s.scenario, s.distance_m FROM rtt r "
+                f"LEFT JOIN sessions s ON s.session_id = r.session_id WHERE {' AND '.join(clauses)} ORDER BY r.id",
+                params,
+            ).fetchall()
+        return [{**dict(r), "ack_lost": 1 if r["rtt_ms"] < 0 else 0} for r in rows]
+
+    def query_status_rows(self, session_id: str) -> List[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM node_status WHERE session_id = ? ORDER BY id", (session_id,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def query_sessions(self) -> Dict[str, dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM sessions").fetchall()
+        return {r["session_id"]: dict(r) for r in rows}
 
     def save_session(self, meta: dict) -> None:
         cols = ["session_id", "test", "scenario", "distance_m", "start_epoch", "end_epoch"]
@@ -262,6 +320,41 @@ class WsnDatabase:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+
+RTT_MATCH_WINDOW_S = 10.0
+
+
+def merge_rtt(telemetry: List[dict], rtt: List[dict]) -> int:
+    """Dien rtt_ms, ack_lost vao cac dong telemetry. Tra ve so mau RTT da ghep.
+
+    Ghep theo (phien, node, seq) va gan nhau nhat trong 10 s: seq ve 0 khi node reset nen mot seq co
+    the gap nhieu lan. RTT den truoc hay sau telemetry deu duoc. Moi mau RTT chi ghep mot dong; mau
+    khong co telemetry (goi mat tren duong len) van nam trong rtt.csv / bang rtt.
+    """
+    by_key: Dict[Tuple, List[dict]] = defaultdict(list)
+    for t in telemetry:
+        t["rtt_ms"] = t["ack_lost"] = ""
+        if str(t["dup"]) != "1" and t["seq"] not in (None, ""):
+            by_key[(t["session_id"], int(t["node_id"]), int(t["seq"]))].append(t)
+
+    pairs = []
+    for i, r in enumerate(rtt):
+        if r["node_id"] in (None, ""):
+            continue
+        for t in by_key.get((r["session_id"], int(r["node_id"]), int(r["seq"])), ()):
+            gap = abs(float(t["pc_epoch"]) - float(r["pc_epoch"]))
+            if gap <= RTT_MATCH_WINDOW_S:
+                pairs.append((gap, i, t))
+    pairs.sort(key=lambda p: (p[0], p[1]))
+    used = set()
+    for _, i, t in pairs:
+        if i in used or t["rtt_ms"] != "":
+            continue
+        used.add(i)
+        t["rtt_ms"] = int(rtt[i]["rtt_ms"])
+        t["ack_lost"] = 1 if t["rtt_ms"] < 0 else 0
+    return len(used)
 
 
 def rows_to_csv_bytes(rows: Iterable[dict], fieldnames: List[str]) -> bytes:
