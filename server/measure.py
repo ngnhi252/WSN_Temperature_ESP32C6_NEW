@@ -236,6 +236,7 @@ class MeasureManager:
         node_ids: List[int],
         ports: Dict[str, str],
         simulated: bool,
+        run_config: Optional[dict] = None,
     ) -> dict:
         scenario = " ".join(scenario.split())
         distance = "" if distance_m is None else f"{distance_m:g}"
@@ -255,6 +256,8 @@ class MeasureManager:
                     "node_ids": sorted(node_ids),
                     "ports": ports,
                     "simulated": simulated,
+                    "period_s": (run_config or {}).get("period_s"),  # None = gateway khong bao
+                    "sleep": (run_config or {}).get("sleep"),
                     "start_epoch": round(now, 3),
                     "end_epoch": None,
                     "state": "measuring",  # measuring | pending (chua ghi xong) | done

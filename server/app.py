@@ -52,6 +52,15 @@ class MeasureStartRequest(BaseModel):
     node_ids: List[int] = Field(default_factory=list)  # rong = moi node co du lieu
 
 
+PERIOD_MIN_S, PERIOD_MAX_S, SLEEP_MIN_S = 3, 120, 30  # = wsn_cfg.h
+CONFIG_REPLY_S = 3.0
+
+
+class RunConfigRequest(BaseModel):
+    period_s: int = Field(..., ge=PERIOD_MIN_S, le=PERIOD_MAX_S)
+    sleep: bool = False
+
+
 class T6MarkRequest(BaseModel):
     moc: Literal["rut_nguon", "cam_lai"]
     relay_id: Optional[int] = None  # chi can khi rut nguon
@@ -133,8 +142,26 @@ def create_app(
     if initial_blynk_token:
         blynk.configure(enabled=True, token=initial_blynk_token, server=initial_blynk_server)
 
+    # Chu ky va che do ngu gateway dang phat. None = gateway chua bao (chua noi, hoac firmware cu)
+    run_config: Dict[str, Any] = {"value": None}
+    config_changed = threading.Condition()
+    config_lock = threading.Lock()  # moi luc mot lenh doi cau hinh
+
+    def set_run_config(value: Optional[dict]) -> None:
+        with config_changed:
+            run_config["value"] = value
+            config_changed.notify_all()
+        ws_mgr.broadcast_threadsafe({"type": "config", "data": value})
+
     def handle_incoming(msg: dict, now: float) -> None:
         msg_type = msg.get("type")
+        if msg_type == "config":
+            set_run_config({
+                "period_s": msg.get("period_s"),
+                "sleep": bool(msg.get("sleep")),
+                "pending": msg.get("pending") or [],
+            })
+            return
         if msg.get("node_id") is None:
             return
         if msg_type == "telemetry":
@@ -206,11 +233,14 @@ def create_app(
         """Nguon du lieu gateway (cong that / gia lap) vua mat: khong giu ONLINE cu."""
         if name == GATEWAY and not alive:
             state.mark_link_lost()
+            set_run_config(None)
             blynk.queue_snapshot(state.nodes, state.get_pdr_summary())
             ws_mgr.broadcast_threadsafe({"type": "nodes", "data": state.get_snapshot()["nodes"]})
 
     def on_port_status(st: dict) -> None:
         on_source_change(st["name"], st["state"] == "connected")
+        if st["name"] == GATEWAY and st["state"] == "connected" and run_config["value"] is None:
+            ports.gateway.write_line("CFG?")
         ws_mgr.broadcast_threadsafe({"type": "ports_status", "data": ports.status()})
 
     def on_sim_status(st: dict) -> None:
@@ -229,6 +259,7 @@ def create_app(
         snap["topology"] = [n.to_dict() for n in TOPOLOGY_LIST]
         snap["ports_status"] = ports.status()
         snap["measure"] = measure.status()
+        snap["config"] = run_config["value"]
         snap["simulator"] = simulator.status()
         snap["blynk"] = blynk.status()
         snap["ports"] = list_serial_ports()
@@ -343,6 +374,31 @@ def create_app(
         res = await asyncio.to_thread(blynk.test_connection, req.token, req.server)
         return res
 
+    @app.post("/api/config")
+    def api_config(req: RunConfigRequest) -> dict:
+        """Doi chu ky / che do ngu: gui lenh cho gateway, doi gateway bao lai dung gia tri do."""
+        if req.sleep and req.period_s < SLEEP_MIN_S:
+            raise HTTPException(status_code=400, detail=f"Chế độ ngủ cần chu kỳ từ {SLEEP_MIN_S} s trở lên.")
+        if measure.current is not None:
+            raise HTTPException(status_code=409, detail="Đang đo: kết thúc phiên trước khi đổi chu kỳ.")
+        source = simulator if simulator.status()["enabled"] else ports.gateway
+
+        def applied() -> bool:
+            v = run_config["value"]
+            return v is not None and (v["period_s"], v["sleep"]) == (req.period_s, req.sleep)
+
+        with config_lock:
+            for _ in range(2):  # dong lenh co the hong tren duong day: gui lai mot lan
+                if not source.write_line(f"CFG {req.period_s} {int(req.sleep)}"):
+                    raise HTTPException(status_code=409, detail="Chưa kết nối cổng gateway.")
+                with config_changed:
+                    if config_changed.wait_for(applied, timeout=CONFIG_REPLY_S / 2):
+                        return {"config": run_config["value"]}
+        raise HTTPException(
+            status_code=504,
+            detail="Gateway không trả lời. Kiểm tra gateway đã nạp firmware mới và đúng cổng COM.",
+        )
+
     async def broadcast_snapshot() -> None:
         await ws_mgr.broadcast({"type": "snapshot", "data": build_snapshot()})
 
@@ -359,7 +415,8 @@ def create_app(
         }
         try:
             st = await asyncio.to_thread(
-                measure.start, req.test, req.scenario, req.distance_m, sorted(set(req.node_ids)), active, simulated
+                measure.start, req.test, req.scenario, req.distance_m, sorted(set(req.node_ids)), active, simulated,
+                run_config["value"],
             )
         except MeasureError as exc:
             raise HTTPException(status_code=409, detail=str(exc))

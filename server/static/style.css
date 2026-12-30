@@ -1075,6 +1075,23 @@ body.density-compact .chart-canvas-wrap {
   gap: 10px;
 }
 
+.run-config {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.config-state {
+  flex: 1 1 220px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.config-state.wait { color: var(--yellow); }
+.config-state.ok { color: var(--green); }
+
 .measure-nodes {
   grid-column: 1 / -1;
 }

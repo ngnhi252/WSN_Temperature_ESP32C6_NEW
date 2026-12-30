@@ -16,7 +16,7 @@ extern "C" {
 
 /* Loai ban tin = custom_cmd_id cua lenh ZCL trong cluster 0xFC01 */
 #define WSN_CMD_DATA                0x00        // wsn_pkt_t (12 byte): nut -> GW, di len qua relay
-#define WSN_CMD_ACK                 0x01        // wsn_ack_t (3 byte): GW -> nut nguon, di xuong qua relay
+#define WSN_CMD_ACK                 0x01        // wsn_ack_t (5 byte): GW -> nut nguon, di xuong qua relay
 
 /* FLAGS (byte 11) */
 #define WSN_FLAG_SENSOR_ERR         (1 << 0)    // Bit 0: loi cam bien (khong doc duoc, TEMP = 0 khong phai so do)
@@ -50,13 +50,16 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(wsn_pkt_t) == 12, "Kich thuoc wsn_pkt_t bat buoc phai bang 12 bytes!");
 
-/* APP_ACK: GW tra ve cho moi goi DATA nhan duoc (ke ca goi trung) */
+/* APP_ACK: GW tra ve cho moi goi DATA nhan duoc (ke ca goi trung), kem cau hinh dang chon tren dashboard.
+ * Nut dang ngu cung nhan duoc cau hinh moi vi no luon thuc cho ACK cua goi vua gui. */
 typedef struct __attribute__((packed)) {
     uint8_t  node_id;      // nut nguon cua goi DATA duoc xac nhan
     uint16_t seq;          // seq cua goi DATA duoc xac nhan
+    uint8_t  period_s;     // chu ky gui (s), xem wsn_cfg.h
+    uint8_t  sleep;        // 1 = End Device deep sleep giua hai lan gui
 } wsn_ack_t;
 
-_Static_assert(sizeof(wsn_ack_t) == 3, "Kich thuoc wsn_ack_t phai bang 3 bytes!");
+_Static_assert(sizeof(wsn_ack_t) == 5, "Kich thuoc wsn_ack_t phai bang 5 bytes!");
 
 /* Dong goi mot goi do nhiet do. sensor_err = ma loi cam bien (0 = doc duoc).
  * Khi co loi: TEMP = 0, bat SENSOR_ERR + ma loi, giu lai co ALARM neu dang bao dong. */

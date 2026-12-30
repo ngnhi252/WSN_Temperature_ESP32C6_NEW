@@ -152,6 +152,8 @@ def build_summary(meta: dict, telemetry: List[dict], rtt: List[dict], status: Li
             notes.append("mau duoi 100 goi")
         if not st.rtt:
             notes.append("khong co RTT hop le (mat het ACK)" if st.ack_lost else "chua do RTT")
+        if meta.get("period_s"):
+            notes.append(f"chu ky {meta['period_s']} s, {'co' if meta.get('sleep') else 'khong'} deep sleep")
         if meta.get("interrupted"):
             notes.append("server tat dot ngot khi dang do")
         if meta.get("simulated"):

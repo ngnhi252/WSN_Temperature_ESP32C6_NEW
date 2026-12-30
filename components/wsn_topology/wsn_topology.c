@@ -11,16 +11,16 @@
  * Nguong canh bao theo vung dat nut (bao cao muc 3.7), chi 2 muc: binh thuong / ALARM.
  * N2, N2.1 chi canh bao nong: nguong duoi 0 = gioi han duoi cua DHT11 nen khong bao gio kich hoat.
  * Doi nguong thi sua ca server/topology.py.
- * period_s: dung chung WSN_PERIOD_S (wsn_topology.h). Doi chu ky thi nap lai ca nut va GW.
+ * Chu ky gui va che do ngu khong nam o day: chon tren dashboard (wsn_cfg.h).
  */
 static const wsn_node_info_t s_topo[] = {
-    /* id          parent        level role                    name    low    high   period_s */
-    { WSN_ID_GW,  WSN_ID_NONE,  0,    WSN_ROLE_COORDINATOR,   "GW",   0.0f,  0.0f,  0 },
-    { WSN_ID_N,   WSN_ID_GW,    1,    WSN_ROLE_ROUTER,        "N",    18.0f, 40.0f, WSN_PERIOD_S },
-    { WSN_ID_N1,  WSN_ID_N,     2,    WSN_ROLE_ROUTER,        "N1",   18.0f, 30.0f, WSN_PERIOD_S },
-    { WSN_ID_N2,  WSN_ID_N,     2,    WSN_ROLE_ROUTER,        "N2",    0.0f, 35.0f, WSN_PERIOD_S },
-    { WSN_ID_N11, WSN_ID_N1,    3,    WSN_ROLE_END_DEVICE,    "N1.1", 18.0f, 26.0f, WSN_PERIOD_S },
-    { WSN_ID_N21, WSN_ID_N2,    3,    WSN_ROLE_END_DEVICE,    "N2.1",  0.0f, 45.0f, WSN_PERIOD_S },
+    /* id          parent        level role                    name    low    high */
+    { WSN_ID_GW,  WSN_ID_NONE,  0,    WSN_ROLE_COORDINATOR,   "GW",   0.0f,  0.0f },
+    { WSN_ID_N,   WSN_ID_GW,    1,    WSN_ROLE_ROUTER,        "N",    18.0f, 40.0f },
+    { WSN_ID_N1,  WSN_ID_N,     2,    WSN_ROLE_ROUTER,        "N1",   18.0f, 30.0f },
+    { WSN_ID_N2,  WSN_ID_N,     2,    WSN_ROLE_ROUTER,        "N2",    0.0f, 35.0f },
+    { WSN_ID_N11, WSN_ID_N1,    3,    WSN_ROLE_END_DEVICE,    "N1.1", 18.0f, 26.0f },
+    { WSN_ID_N21, WSN_ID_N2,    3,    WSN_ROLE_END_DEVICE,    "N2.1",  0.0f, 45.0f },
 };
 
 #define TOPO_COUNT (sizeof(s_topo) / sizeof(s_topo[0]))

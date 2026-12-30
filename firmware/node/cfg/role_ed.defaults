@@ -1,2 +1,2 @@
 CONFIG_ZB_ZED=y
-# Deep sleep tu bat khi WSN_PERIOD_S >= 30 (wsn_topology.h), khong can cau hinh o day
+# Chu ky va deep sleep chon tren dashboard, khong can cau hinh o day

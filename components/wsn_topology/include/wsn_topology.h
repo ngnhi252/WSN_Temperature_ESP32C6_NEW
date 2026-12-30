@@ -20,13 +20,6 @@ extern "C" {
 
 #define WSN_TOPO_MAX_NODES  8
 
-/* Chu ky gui (s) cua moi nut. T1-T5: 5. T6: 3 (OFFLINE sau 14 s). T7: 30 roi 120. T8 va van hanh: 30.
- * Doi so nay thi build va nap lai TAT CA nut dang dung va gateway. */
-#define WSN_PERIOD_S        5
-
-/* Chu ky tu muc nay tro len thi End Device tu deep sleep giua hai lan gui; ngan hon thi luon thuc. */
-#define WSN_SLEEP_MIN_PERIOD_S  30
-
 /* Mot lan do vuot nguong (chua ALARM) thi do lai sau chung nay giay thay vi cho het chu ky. */
 #define WSN_ALARM_RECHECK_S 5
 
@@ -44,7 +37,6 @@ typedef struct {
     const char *name;
     float       temp_low_c;     // nguong canh bao duoi
     float       temp_high_c;    // nguong canh bao tren
-    uint16_t    period_s;       // chu ky gui (s); GW bao OFFLINE sau 3 * period_s + 5 s
 } wsn_node_info_t;
 
 size_t wsn_topo_count(void);

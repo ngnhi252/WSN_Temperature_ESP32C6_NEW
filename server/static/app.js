@@ -17,6 +17,7 @@
     selectedNodeId: null, // null = all nodes
     rangeMinutes: 60,
     sessionOnly: false,
+    runConfig: null, // { period_s, sleep, pending: [id] } do gateway báo
     historyPoints: [],
     ws: null,
     wsConnected: false,
@@ -47,6 +48,11 @@
     mScenario: document.getElementById("mScenario"),
     mDistance: document.getElementById("mDistance"),
     mNodes: document.getElementById("mNodes"),
+    cPeriod: document.getElementById("cPeriod"),
+    cSleep: document.getElementById("cSleep"),
+    btnConfigApply: document.getElementById("btnConfigApply"),
+    configState: document.getElementById("configState"),
+    configMsg: document.getElementById("configMsg"),
     btnMeasureStart: document.getElementById("btnMeasureStart"),
     btnMeasureStop: document.getElementById("btnMeasureStop"),
     measureMsg: document.getElementById("measureMsg"),
@@ -308,6 +314,7 @@
       setPortsStatus(snap.ports_status);
       state.measure = snap.measure || state.measure;
       state.simulator = snap.simulator || state.simulator;
+      setRunConfig(snap.config);
       state.blynk = snap.blynk || state.blynk;
       state.ports = snap.ports || [];
 
@@ -339,6 +346,11 @@
       renderControls();
       renderKpis();
       renderTopology();
+      return;
+    }
+
+    if (msg.type === "config") {
+      setRunConfig(msg.data);
       return;
     }
 
@@ -591,7 +603,89 @@
     return state.pdr.filter((r) => (ids.length ? ids.includes(r.node_id) : r.rx > 0));
   }
 
+  // ---------------- Chu kỳ gửi và chế độ ngủ ----------------
+  const SLEEP_MIN_S = 30;
+  const TEST_CONFIG = { T6: [3, false], T7: [30, true], T8: [30, true] }; // còn lại: 5 s, không ngủ
+
+  function configText(c) {
+    return `chu kỳ ${c.period_s} s, ngủ ${c.sleep ? "bật" : "tắt"}`;
+  }
+
+  function fillConfig(period, sleep) {
+    if (![...el.cPeriod.options].some((o) => Number(o.value) === period)) {
+      el.cPeriod.add(new Option(`${period} s`, period));
+    }
+    el.cPeriod.value = String(period);
+    el.cSleep.value = sleep ? "1" : "0";
+  }
+
+  // Các node đang ONLINE mà chưa chạy cấu hình mới
+  function pendingNodes() {
+    return ((state.runConfig && state.runConfig.pending) || [])
+      .map((id) => state.nodesById.get(id))
+      .filter((n) => n && n.status === "online")
+      .map((n) => n.name);
+  }
+
+  function setRunConfig(cfg) {
+    const old = state.runConfig;
+    state.runConfig = cfg || null;
+    if (cfg && (!old || old.period_s !== cfg.period_s || old.sleep !== cfg.sleep)) {
+      fillConfig(cfg.period_s, cfg.sleep);
+    }
+    renderConfig();
+  }
+
+  function chosenConfig() {
+    return { period_s: Number(el.cPeriod.value), sleep: el.cSleep.value === "1" };
+  }
+
+  function configApplied() {
+    const c = chosenConfig();
+    return Boolean(state.runConfig) && c.period_s === state.runConfig.period_s && c.sleep === state.runConfig.sleep;
+  }
+
+  function renderConfig() {
+    const busy = Boolean(state.measure.active);
+    const canSleep = Number(el.cPeriod.value) >= SLEEP_MIN_S;
+    if (!canSleep) el.cSleep.value = "0";
+    el.cPeriod.disabled = busy;
+    el.cSleep.disabled = busy || !canSleep;
+    el.btnConfigApply.disabled = busy;
+    const cfg = state.runConfig;
+    const waiting = pendingNodes();
+    let text = "Gateway chưa báo cấu hình.";
+    if (cfg) {
+      text = `Đang dùng: ${configText(cfg)}. `;
+      if (!configApplied()) text += "Lựa chọn mới chưa áp dụng.";
+      else if (waiting.length) text += `Chờ xác nhận: ${waiting.join(", ")}.`;
+      else text += "Mọi node đang online đã chạy đúng.";
+    }
+    el.configState.textContent = text;
+    el.configState.classList.toggle("ok", configApplied() && !waiting.length);
+    el.configState.classList.toggle("wait", Boolean(cfg) && (!configApplied() || waiting.length > 0));
+  }
+
+  el.cPeriod.addEventListener("change", renderConfig);
+  el.cSleep.addEventListener("change", renderConfig);
+  el.mTest.addEventListener("change", () => {
+    fillConfig(...(TEST_CONFIG[el.mTest.value] || [5, false]));
+    renderConfig();
+  });
+
+  el.btnConfigApply.addEventListener("click", async () => {
+    el.configMsg.textContent = "";
+    el.btnConfigApply.disabled = true;
+    try {
+      setRunConfig((await api("/api/config", chosenConfig())).config);
+    } catch (err) {
+      el.configMsg.textContent = err.message;
+    }
+    renderConfig();
+  });
+
   function renderMeasure() {
+    renderConfig();
     if (!el.mNodes.children.length && state.topology.length) {
       el.mNodes.innerHTML = sensorNodes()
         .map((n) => `<label class="checkbox-inline"><input type="checkbox" value="${n.id}" /> ${esc(n.name)}</label>`)
@@ -817,6 +911,13 @@
     }
     if (state.serial.state !== "connected" && !state.simulator.enabled) {
       if (!confirm("Chưa kết nối được cổng gateway nên sẽ chưa có dữ liệu. Vẫn bắt đầu đo?")) return;
+    }
+    if (state.runConfig) {
+      const waitingNodes = pendingNodes();
+      if (!configApplied()) {
+        if (!confirm(`Lựa chọn mới chưa áp dụng. Các node đang dùng ${configText(state.runConfig)}. Vẫn đo với cấu hình này?`)) return;
+      } else if (waitingNodes.length
+        && !confirm(`${waitingNodes.join(", ")} chưa xác nhận chu kỳ mới. Vẫn bắt đầu đo?`)) return;
     }
     const distance = el.mDistance.value.trim();
     measureAction(el.btnMeasureStart, "/api/measure/start", {

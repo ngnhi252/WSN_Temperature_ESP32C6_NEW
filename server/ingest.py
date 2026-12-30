@@ -65,6 +65,7 @@ class LineBuffer:
 def open_port(port: str, baud: int):
     ser = serial.Serial()
     ser.port, ser.baudrate, ser.timeout = port, baud, 0.5
+    ser.write_timeout = 1.0
     ser.dtr = False  # khong reset ESP32-C6 khi mo cong
     ser.rts = False
     ser.open()
@@ -94,6 +95,7 @@ class SerialPortReader:
         self._warning: Optional[str] = None
         self._lines_rx: int = 0
         self._data_rx: int = 0
+        self._ser = None  # cong dang mo, de gui lenh
 
     def status(self) -> dict:
         with self._lock:
@@ -115,6 +117,19 @@ class SerialPortReader:
     def count_data(self) -> None:
         with self._lock:
             self._data_rx += 1
+
+    def write_line(self, text: str) -> bool:
+        """Gui mot dong lenh xuong thiet bi (chi gateway nhan lenh). False neu cong chua mo hoac loi."""
+        with self._lock:
+            ser = self._ser
+        if ser is None:
+            return False
+        try:
+            ser.write(text.encode("ascii") + b"\n")
+            return True
+        except Exception as exc:  # cong vua mat: luong doc se bao loi va noi lai
+            log.warning("Khong gui duoc lenh toi %s: %s", self.name, exc)
+            return False
 
     def set_warning(self, text: Optional[str]) -> None:
         with self._lock:
@@ -183,6 +198,8 @@ class SerialPortReader:
                     break
                 buf = LineBuffer()
                 reported = False
+                with self._lock:
+                    self._ser = ser
                 self._set_status("connected", None)
                 self._emit(f"### ket noi {port}")
                 while not stop.is_set():
@@ -204,6 +221,9 @@ class SerialPortReader:
                     self._emit(f"### mat ket noi {port}: {exc}")
                 stop.wait(self.RETRY_S)
             finally:
+                with self._lock:
+                    if self._ser is ser:
+                        self._ser = None
                 if ser is not None:
                     try:
                         ser.close()
@@ -212,7 +232,7 @@ class SerialPortReader:
 
 
 def parse_gateway_line(line: str) -> Optional[dict]:
-    """Tach JSON telemetry / node_status tu mot dong cua gateway."""
+    """Tach JSON telemetry / node_status / config tu mot dong cua gateway."""
     idx = line.find("{")
     if idx < 0:
         return None
@@ -220,7 +240,7 @@ def parse_gateway_line(line: str) -> Optional[dict]:
         msg = json.loads(line[idx:])
     except json.JSONDecodeError:
         return None
-    if isinstance(msg, dict) and msg.get("type") in ("telemetry", "node_status"):
+    if isinstance(msg, dict) and msg.get("type") in ("telemetry", "node_status", "config", "config_error"):
         return msg
     return None
 
@@ -256,6 +276,8 @@ class DemoSimulator:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._interval_s: float = 3.0
+        self._sleep: bool = False
+        self._pending: List[int] = []  # node chua gui goi nao sau khi doi cau hinh
         self._running: bool = False
         self._start_mono: float = time.monotonic()
         self._seq: Dict[int, int] = {n.id: 0 for n in SENSOR_NODES}
@@ -271,6 +293,8 @@ class DemoSimulator:
     def start(self, interval_s: float = 3.0) -> dict:
         self.stop()
         self._interval_s = max(1.0, min(30.0, float(interval_s)))
+        self._sleep = False
+        self._pending = []
         self._stop_event.clear()
         self._running = True
         self._start_mono = time.monotonic()
@@ -294,10 +318,28 @@ class DemoSimulator:
     def _emit_json(self, msg: dict) -> None:
         self._on_line("GW", json.dumps(msg), time.time())
 
+    def write_line(self, text: str) -> bool:
+        """Nhan lenh CFG nhu gateway that (handle_command trong gateway_coordinator/main/main.c)."""
+        if not self._running:
+            return False
+        parts = text.split()
+        if len(parts) == 3 and parts[0] == "CFG":
+            period, sleep = int(parts[1]), parts[2] == "1"
+            if (period, sleep) != (int(self._interval_s), self._sleep):
+                self._interval_s, self._sleep = float(period), sleep
+                self._pending = [n.id for n in SENSOR_NODES]
+        self._emit_config()
+        return True
+
+    def _emit_config(self) -> None:
+        self._emit_json({"type": "config", "period_s": int(self._interval_s), "sleep": self._sleep,
+                         "pending": list(self._pending)})
+
     def _emit_rtt(self, node, seq: int, rtt_ms: int) -> None:
         self._on_line(node.name, f"RTT_CSV,{node.name},{seq},{rtt_ms}", time.time())
 
     def _run(self) -> None:
+        self._emit_config()
         # Emit initial online events
         for node in SENSOR_NODES:
             self._emit_json(
@@ -378,6 +420,9 @@ class DemoSimulator:
                     "dup": 0,
                 }
                 self._emit_json(pkt)
+                if node.id in self._pending:
+                    self._pending.remove(node.id)
+                    self._emit_config()
                 # RTT ~30 ms moi hop; thinh thoang goi toi noi nhung mat ACK
                 lost_ack = random.random() < 0.005 * node.hop
                 self._emit_rtt(node, seq, -1 if lost_ack else random.randint(28, 45) * node.hop)
