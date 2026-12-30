@@ -15,10 +15,13 @@ except ImportError:
     serial = None
 
 # Cau hinh danh sach cac node theo wsn_topology.h
-# Ten giong firmware (wsn_topology.c) va JSON cua gateway
-NODES = {1: "N1", 2: "N2", 3: "N", 5: "N1.1", 6: "N2.1"}
-NAME_TO_ID = {name: nid for nid, name in NODES.items()}  # ten trong dong RTT_CSV -> ID
-# So hop theo cay GW <- N <- N1, N2 ; N1 <- N1.1 ; N2 <- N2.1
+NODES = {1: "N1", 2: "N2", 3: "N", 5: "N1_1", 6: "N2_1"}
+# Ten node -> ID. Nhan ca ten firmware in ra ("N1.1") lan ten cu ("N1_1").
+NAME_TO_ID = {}
+for _nid, _nname in NODES.items():
+    NAME_TO_ID[_nname] = _nid
+    NAME_TO_ID[_nname.replace("_", ".")] = _nid
+# So hop theo cay GW <- N <- N1, N2 ; N1 <- N1_1 ; N2 <- N2_1
 TOPO_HOP = {3: 1, 1: 2, 2: 2, 5: 3, 6: 3}
 # Chi tieu theo so hop (doi tai day neu giang vien duyet so khac)
 PDR_TARGET = {1: 95.0, 2: 90.0, 3: 90.0}
