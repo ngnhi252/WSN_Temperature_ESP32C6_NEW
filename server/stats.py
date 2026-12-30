@@ -156,6 +156,8 @@ class NetworkState:
         self.nodes: Dict[int, dict] = {}
         self.stats: Dict[int, NodeStats] = {}
         self.events: List[dict] = []
+        self.test = ""  # ma bai do dang chay ("" = ngoai luc do)
+        self.selected: List[int] = []  # node can thong ke; rong = moi node co du lieu
         self.reset_session()
 
     def _init_node_state(self, node_id: int) -> dict:
@@ -193,10 +195,18 @@ class NetworkState:
 
     def reset_session(self) -> dict:
         with self._lock:
-            now = time.time()
-            self.session_start = now
-            self.session_id = datetime.fromtimestamp(now).strftime("%Y%m%d_%H%M%S")
             self.nodes = {n.id: self._init_node_state(n.id) for n in SENSOR_NODES}
+        return self.begin_session(None, time.time())
+
+    def begin_session(
+        self, session_id: Optional[str], now: float, test: str = "", node_ids: Optional[List[int]] = None
+    ) -> dict:
+        """Dem lai tu dau. Giu trang thai node: gateway chi bao online/offline khi co thay doi."""
+        with self._lock:
+            self.session_start = now
+            self.session_id = session_id or datetime.fromtimestamp(now).strftime("%Y%m%d_%H%M%S")
+            self.test = test
+            self.selected = list(node_ids or [])
             self.stats = {n.id: NodeStats(n.id, n.hop) for n in SENSOR_NODES}
             self.events = []
             return {"session_id": self.session_id, "session_start": self.session_start}

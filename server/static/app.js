@@ -10,6 +10,7 @@
     portChoice: {}, // lựa chọn trên web chưa bấm Kết nối: { GW: "COM12", ... }
     serial: { state: "disconnected", port: null, baud: 115200, error: null }, // = readers.GW
     simulator: { enabled: false, interval_s: 3 },
+    measure: { active: null, last: null },
     blynk: { enabled: false, has_token: false, state: "disabled", push_ok: 0, push_err: 0, pin_docs: [] },
     ports: [],
     sessionId: "",
@@ -42,6 +43,14 @@
     btnPortsConnect: document.getElementById("btnPortsConnect"),
     btnPortsDisconnect: document.getElementById("btnPortsDisconnect"),
     portsMsg: document.getElementById("portsMsg"),
+    mTest: document.getElementById("mTest"),
+    mScenario: document.getElementById("mScenario"),
+    mDistance: document.getElementById("mDistance"),
+    mNodes: document.getElementById("mNodes"),
+    btnMeasureStart: document.getElementById("btnMeasureStart"),
+    btnMeasureStop: document.getElementById("btnMeasureStop"),
+    measureMsg: document.getElementById("measureMsg"),
+    measureLive: document.getElementById("measureLive"),
     btnRefreshPorts: document.getElementById("btnRefreshPorts"),
     btnSimToggle: document.getElementById("btnSimToggle"),
     btnResetSession: document.getElementById("btnResetSession"),
@@ -284,6 +293,7 @@
       state.pdr = snap.pdr || [];
       state.events = snap.events || [];
       setPortsStatus(snap.ports_status);
+      state.measure = snap.measure || state.measure;
       state.simulator = snap.simulator || state.simulator;
       state.blynk = snap.blynk || state.blynk;
       state.ports = snap.ports || [];
@@ -300,6 +310,8 @@
 
     if (msg.type === "ports_status") {
       setPortsStatus(msg.data);
+      if (msg.measure) state.measure = msg.measure;
+      renderMeasure();
       renderPorts();
       renderControls();
       renderKpis();
@@ -521,6 +533,82 @@
     await fetch("/api/session/reset", { method: "POST" });
   });
 
+  // ---------------- Phiên đo T1–T8 ----------------
+  const TARGET_PACKETS = 100;
+
+  function sensorNodes() {
+    return state.topology.filter((n) => n.role !== "coordinator");
+  }
+
+  function fmtDuration(sec) {
+    const s = Math.max(0, Math.round(sec));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  function measuredRows() {
+    const ids = state.measure.active ? state.measure.active.node_ids : [];
+    return state.pdr.filter((r) => (ids.length ? ids.includes(r.node_id) : r.rx > 0));
+  }
+
+  function renderMeasure() {
+    if (!el.mNodes.children.length && state.topology.length) {
+      el.mNodes.innerHTML = sensorNodes()
+        .map((n) => `<label class="checkbox-inline"><input type="checkbox" value="${n.id}" /> ${esc(n.name)}</label>`)
+        .join("");
+    }
+    const act = state.measure.active;
+    [el.mTest, el.mScenario, el.mDistance, ...el.mNodes.querySelectorAll("input")].forEach((i) => {
+      i.disabled = Boolean(act);
+    });
+    el.btnMeasureStart.disabled = Boolean(act);
+    el.btnMeasureStop.disabled = !act;
+    el.btnResetSession.disabled = Boolean(act);
+    el.measureLive.classList.toggle("hidden", !act);
+    if (!act) return;
+
+    const rows = measuredRows();
+    const chips = rows
+      .map((r) => {
+        const done = r.rx >= TARGET_PACKETS;
+        return `<span class="count-chip ${done ? "done" : ""}">${esc(r.name)}: <strong>${r.rx}</strong>${done ? " ✓ đủ 100 gói" : ` / ${TARGET_PACKETS}`}</span>`;
+      })
+      .join("");
+    const allDone = rows.length > 0 && rows.every((r) => r.rx >= TARGET_PACKETS);
+    el.measureLive.innerHTML = `
+      <div><strong>Đang đo ${esc(act.session_id)}</strong> · ${fmtDuration(Date.now() / 1000 - act.start_epoch)}${act.simulated ? " · DỮ LIỆU GIẢ LẬP" : ""}</div>
+      <div class="path-text">${esc(act.dir)}</div>
+      <div class="count-chips">${chips || "Chưa nhận gói nào."}</div>
+      ${allDone ? `<div class="measure-done">Mọi node đã đủ ${TARGET_PACKETS} gói. Có thể bấm “Kết thúc đo”.</div>` : ""}
+      ${act.write_error ? `<div class="bench-msg">${esc(act.write_error)}</div>` : ""}`;
+  }
+
+  async function measureAction(button, path, body) {
+    button.disabled = true;
+    el.measureMsg.textContent = "";
+    try {
+      const json = await api(path, body);
+      state.measure = json.measure;
+    } catch (err) {
+      el.measureMsg.textContent = err.message;
+    }
+    renderMeasure();
+  }
+
+  el.btnMeasureStart.addEventListener("click", () => {
+    if (state.serial.state !== "connected" && !state.simulator.enabled) {
+      if (!confirm("Chưa kết nối được cổng gateway nên sẽ chưa có dữ liệu. Vẫn bắt đầu đo?")) return;
+    }
+    const distance = el.mDistance.value.trim();
+    measureAction(el.btnMeasureStart, "/api/measure/start", {
+      test: el.mTest.value,
+      scenario: el.mScenario.value,
+      distance_m: distance === "" ? null : Number(distance),
+      node_ids: [...el.mNodes.querySelectorAll("input:checked")].map((i) => Number(i.value)),
+    });
+  });
+
+  el.btnMeasureStop.addEventListener("click", () => measureAction(el.btnMeasureStop, "/api/measure/stop"));
+
   // ---------------- Blynk Cloud Modal ----------------
   function renderBlynkUi() {
     const b = state.blynk || {};
@@ -692,6 +780,7 @@
 
   // ---------------- Renderers ----------------
   function renderAll() {
+    renderMeasure();
     renderKpis();
     renderTopology();
     renderNodeCards();

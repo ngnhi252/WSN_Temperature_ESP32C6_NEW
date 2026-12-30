@@ -83,6 +83,44 @@
           <span class="bench-msg" id="portsMsg"></span>
         </div>
       </div>
+
+      <div class="panel measure-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Phiên đo T1–T8</h2>
+            <p class="panel-hint">Bắt đầu đo thì đếm lại từ đầu và ghi file vào <code>wsn_logs</code> · Không tự dừng khi đủ gói</p>
+          </div>
+        </div>
+        <div class="measure-form" id="measureForm">
+          <label class="form-field"><span>Bài test</span>
+            <select id="mTest">
+              <option value="T1">T1 – Đo nhiệt độ</option>
+              <option value="T2" selected>T2 – Truyền 1 hop</option>
+              <option value="T3">T3 – Truyền 2 hop</option>
+              <option value="T4">T4 – Tải đa nút</option>
+              <option value="T5">T5 – Vị trí, vật cản</option>
+              <option value="T6">T6 – Lỗi và khôi phục</option>
+              <option value="T7">T7 – Năng lượng</option>
+              <option value="T8">T8 – Tích hợp</option>
+            </select>
+          </label>
+          <label class="form-field"><span>Kịch bản</span>
+            <input type="text" id="mScenario" maxlength="80" placeholder="vd: gan, xuyen_tuong" />
+          </label>
+          <label class="form-field"><span>Khoảng cách (m)</span>
+            <input type="number" id="mDistance" min="0" step="0.1" placeholder="có thể bỏ trống" />
+          </label>
+          <div class="form-field measure-nodes"><span>Node cần thống kê (bỏ trống = mọi node có dữ liệu)</span>
+            <div class="node-checks" id="mNodes"></div>
+          </div>
+        </div>
+        <div class="bench-actions">
+          <button class="btn btn-primary" id="btnMeasureStart">Bắt đầu đo</button>
+          <button class="btn btn-danger" id="btnMeasureStop" disabled>Kết thúc đo</button>
+          <span class="bench-msg" id="measureMsg"></span>
+        </div>
+        <div class="measure-live hidden" id="measureLive"></div>
+      </div>
     </section>
 
     <!-- KPI Strip -->

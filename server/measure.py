@@ -1,0 +1,271 @@
+"""Phien do T1-T8: moi lan do mot thu muc wsn_logs/<test>/<test>_<kich ban>_<d>m_<ngay gio>/.
+
+Trong luc do, moi dong duoc ghi va flush ngay, fsync moi giay, nen mat dien hay tat server
+giua chung van con du lieu. session.json trong thu muc cho biet phien da ket thuc chua.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import logging
+import os
+import re
+import threading
+import time
+from datetime import datetime
+from typing import Callable, Dict, List, Optional, Tuple
+
+from .database import NODE_STATUS_FIELDS, RTT_FIELDS, SESSION_TELEMETRY_FIELDS, WsnDatabase
+
+log = logging.getLogger("wsn")
+
+META_FILE = "session.json"
+LIVE_CSV = {
+    "telemetry.csv": SESSION_TELEMETRY_FIELDS,
+    "rtt.csv": RTT_FIELDS,
+    "node_status.csv": NODE_STATUS_FIELDS,
+}
+
+
+class MeasureError(RuntimeError):
+    """Khong lam duoc yeu cau (thong bao hien thang len web)."""
+
+
+def fmt_time(now: float) -> str:
+    return datetime.fromtimestamp(now).isoformat(timespec="milliseconds")
+
+
+def safe_name(text: str) -> str:
+    """Bo ky tu khong dung duoc trong ten thu muc; giu chu co dau va dau cham (2.5m)."""
+    return re.sub(r"[^\w\-.]+", "_", str(text)).strip("_. ")[:60]
+
+
+def log_file_name(name: str) -> str:
+    """N1.1 -> log_N1_1.txt (giong wsn_node.py)."""
+    return f"log_{re.sub(r'[^\w\-]+', '_', name)}.txt"
+
+
+def write_atomic(path: str, writer: Callable) -> None:
+    """Ghi ra file tam roi thay the, de file cu khong bao gio bi hong giua chung."""
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", newline="", encoding="utf-8-sig" if path.endswith(".csv") else "utf-8") as f:
+            writer(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_meta(folder: str, meta: dict) -> None:
+    write_atomic(
+        os.path.join(folder, META_FILE),
+        lambda f: json.dump(meta, f, ensure_ascii=False, indent=2),
+    )
+
+
+class Recorder:
+    """Cac file dang mo cua phien dang do."""
+
+    def __init__(self, folder: str, meta: dict) -> None:
+        self.folder = folder
+        self.meta = meta
+        self.error: Optional[str] = None
+        self._lock = threading.Lock()
+        self._files: Dict[str, object] = {}
+        self._writers: Dict[str, csv.DictWriter] = {}
+        self._dirty: set = set()
+        # session.json truoc tien: co no thi lan mo server sau moi biet phien nay do dang
+        save_meta(folder, meta)
+        for name, fields in LIVE_CSV.items():
+            f = open(os.path.join(folder, name), "x", newline="", encoding="utf-8-sig")
+            self._files[name] = f
+            self._writers[name] = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+            self._writers[name].writeheader()
+            f.flush()
+            self._dirty.add(name)
+
+    def _guard(self, name: str, write: Callable) -> None:
+        with self._lock:
+            try:
+                write()
+                self._files[name].flush()
+                self._dirty.add(name)
+            except (OSError, ValueError) as exc:
+                self.error = f"Không ghi được {name}: {exc}. Dữ liệu vẫn được lưu trong SQLite."
+                log.error("%s", self.error)
+
+    def write_row(self, name: str, row: dict) -> None:
+        full = {**row, **{k: self.meta[k] for k in ("test", "scenario", "distance_m")}}
+        self._guard(name, lambda: self._writers[name].writerow(full))
+
+    def log_raw(self, port_name: str, text: str, now: float) -> None:
+        name = log_file_name(port_name)
+
+        def write() -> None:
+            if name not in self._files:
+                self._files[name] = open(os.path.join(self.folder, name), "a", encoding="utf-8")
+            self._files[name].write(f"{fmt_time(now)} {text}\n")
+
+        self._guard(name, write)
+
+    def sync(self) -> None:
+        """Day du lieu xuong dia that (chong mat dien). Goi moi giay tu luong rieng."""
+        with self._lock:
+            files = [self._files[n] for n in self._dirty if n in self._files]
+            self._dirty.clear()
+        for f in files:
+            try:
+                os.fsync(f.fileno())
+            except (OSError, ValueError):
+                pass  # file vua dong
+
+    def close(self) -> None:
+        self.sync()
+        with self._lock:
+            for f in self._files.values():
+                try:
+                    f.close()
+                except OSError as exc:
+                    self.error = str(exc)
+            self._files.clear()
+
+
+class MeasureManager:
+    """Bat dau / ket thuc phien do. ingest_lock giu cho moi dong du lieu thuoc dung mot phien."""
+
+    def __init__(self, logs_dir: str, db: WsnDatabase, state, ingest_lock) -> None:
+        self.logs_dir = os.path.abspath(logs_dir)
+        self.db = db
+        self.state = state
+        self.ingest_lock = ingest_lock
+        self.current: Optional[Recorder] = None
+        self.last: Optional[dict] = None  # ket qua phien vua ket thuc, hien tren web
+        self._stop_sync = threading.Event()
+        self._sync_thread: Optional[threading.Thread] = None
+
+    # ---- vong doi server ----
+    def startup(self) -> None:
+        self._stop_sync.clear()
+        self._sync_thread = threading.Thread(target=self._sync_loop, name="wsn-fsync", daemon=True)
+        self._sync_thread.start()
+
+    def shutdown(self) -> None:
+        """Tat server khi dang do: tu ket thuc phien."""
+        if self.current is not None:
+            self.stop()
+        self._stop_sync.set()
+
+    def _sync_loop(self) -> None:
+        while not self._stop_sync.wait(1.0):
+            rec = self.current
+            if rec is not None:
+                rec.sync()
+
+    # ---- bat dau / ket thuc ----
+    def start(
+        self,
+        test: str,
+        scenario: str,
+        distance_m: Optional[float],
+        node_ids: List[int],
+        ports: Dict[str, str],
+        simulated: bool,
+    ) -> dict:
+        scenario = " ".join(scenario.split())
+        distance = "" if distance_m is None else f"{distance_m:g}"
+        with self.ingest_lock:
+            if self.current is not None:
+                raise MeasureError("Đang có một phiên đo chạy. Hãy kết thúc phiên đó trước.")
+            try:
+                folder, sid, now = self._make_folder(test, scenario, distance)
+                meta = {
+                    "app": "wsn-dashboard",
+                    "session_id": sid,
+                    "test": test,
+                    "scenario": scenario,
+                    "distance_m": distance,
+                    "node_ids": sorted(node_ids),
+                    "ports": ports,
+                    "simulated": simulated,
+                    "start_epoch": round(now, 3),
+                    "end_epoch": None,
+                    "state": "measuring",  # measuring | pending (chua ghi xong) | done
+                    "interrupted": False,
+                    "done_steps": [],
+                    "errors": [],
+                }
+                rec = Recorder(folder, meta)
+            except OSError as exc:
+                raise MeasureError(f"Không tạo được thư mục đo trong {self.logs_dir}: {exc}")
+            self.db.save_session(meta)
+            self.state.begin_session(sid, now, test=test, node_ids=node_ids)
+            self.current = rec
+            self.last = None
+            for name, port in ports.items():
+                rec.log_raw(name, f"### bat dau do {sid} ({port})", now)
+        return self.status()
+
+    def _make_folder(self, test: str, scenario: str, distance: str) -> Tuple[str, str, float]:
+        for _ in range(5):
+            now = time.time()
+            stamp = datetime.fromtimestamp(now).strftime("%Y%m%d_%H%M%S")
+            parts = [test, safe_name(scenario), f"{distance}m" if distance else "", stamp]
+            sid = "_".join(p for p in parts if p)
+            folder = os.path.join(self.logs_dir, test, sid)
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            try:
+                os.mkdir(folder)  # khong exist_ok: khong bao gio ghi de lan do cu
+                return folder, sid, now
+            except FileExistsError:
+                time.sleep(1.0)  # hai lan do trong cung mot giay
+        raise OSError("thư mục đã tồn tại")
+
+    def stop(self) -> dict:
+        with self.ingest_lock:
+            rec = self.current
+            if rec is None:
+                raise MeasureError("Không có phiên đo nào đang chạy.")
+            now = time.time()
+            for name in rec.meta["ports"]:
+                rec.log_raw(name, "### ket thuc do", now)
+            self.current = None
+            rec.close()
+            # Du lieu sau luc nay thuoc phien nen (chi vao SQLite), khong lan vao phien do
+            self.state.begin_session(None, now)
+        meta = rec.meta
+        meta["end_epoch"] = round(now, 3)
+        meta["state"] = "pending"
+        self.db.save_session(meta)
+        self._finish(rec.folder, meta)
+        self.last = {**meta, "dir": rec.folder}
+        return self.status()
+
+    def _finish(self, folder: str, meta: dict) -> None:
+        try:
+            save_meta(folder, meta)
+        except OSError as exc:
+            meta["errors"] = [f"Không ghi được {META_FILE}: {exc}"]
+
+    # ---- du lieu vao ----
+    def on_raw(self, name: str, text: str, now: float) -> None:
+        if self.current is not None:
+            self.current.log_raw(name, text, now)
+
+    def on_row(self, file_name: str, row: dict) -> None:
+        if self.current is not None:
+            self.current.write_row(file_name, row)
+
+    def status(self) -> dict:
+        rec = self.current
+        return {
+            "active": {**rec.meta, "dir": rec.folder, "write_error": rec.error} if rec else None,
+            "last": self.last,
+            "logs_dir": self.logs_dir,
+        }

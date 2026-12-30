@@ -33,6 +33,41 @@ TELEMETRY_CSV_FIELDS = [
     "dup",
 ]
 
+# File telemetry.csv cua mot phien do va nut tai Telemetry CSV: them thong tin phien va RTT
+SESSION_TELEMETRY_FIELDS = TELEMETRY_CSV_FIELDS + [
+    "test",
+    "scenario",
+    "distance_m",
+    "rtt_ms",
+    "ack_lost",
+]
+
+RTT_FIELDS = [
+    "session_id",
+    "pc_time",
+    "pc_epoch",
+    "test",
+    "scenario",
+    "distance_m",
+    "node_id",
+    "node",
+    "seq",
+    "rtt_ms",
+    "ack_lost",
+]
+
+NODE_STATUS_FIELDS = [
+    "session_id",
+    "pc_time",
+    "pc_epoch",
+    "node_id",
+    "name",
+    "parent_id",
+    "status",
+    "reason",
+    "last_seen_age_ms",
+]
+
 # RSSI/LQI do gateway do o chang cuoi N -> GW (moi goi deu vao GW qua N)
 EXTRA_TELEMETRY_COLUMNS = {"rssi": "INTEGER", "lqi": "INTEGER"}
 
@@ -122,6 +157,19 @@ class WsnDatabase:
                 )
                 """
             )
+            # Moi phien do (nut "Bat dau do") mot dong; du lieu ngoai luc do khong co dong nao
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    test TEXT,
+                    scenario TEXT,
+                    distance_m TEXT,
+                    start_epoch REAL,
+                    end_epoch REAL
+                )
+                """
+            )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tel_epoch ON telemetry(pc_epoch)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tel_node_epoch ON telemetry(node_id, pc_epoch)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tel_session ON telemetry(session_id)")
@@ -138,21 +186,20 @@ class WsnDatabase:
             self._conn.commit()
 
     def insert_node_status(self, row: dict) -> None:
-        cols = [
-            "session_id",
-            "pc_time",
-            "pc_epoch",
-            "node_id",
-            "name",
-            "parent_id",
-            "status",
-            "reason",
-            "last_seen_age_ms",
-        ]
+        cols = NODE_STATUS_FIELDS
         with self._lock:
             self._conn.execute(
                 f"INSERT INTO node_status ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                 [row.get(k) for k in cols],
+            )
+            self._conn.commit()
+
+    def save_session(self, meta: dict) -> None:
+        cols = ["session_id", "test", "scenario", "distance_m", "start_epoch", "end_epoch"]
+        with self._lock:
+            self._conn.execute(
+                f"INSERT OR REPLACE INTO sessions ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                [meta.get(k) for k in cols],
             )
             self._conn.commit()
 

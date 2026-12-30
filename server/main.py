@@ -8,7 +8,7 @@ import socket
 
 import uvicorn
 
-from .app import DEFAULT_DB_PATH, create_app
+from .app import DEFAULT_DB_PATH, DEFAULT_LOGS_DIR, create_app
 from .ports import GATEWAY, PortError, parse_node_ports
 
 
@@ -33,6 +33,7 @@ def main() -> None:
     parser.add_argument("--baud", type=int, default=115200, help="Toc do baud UART (mac dinh 115200)")
     parser.add_argument("--simulate", action="store_true", help="Bat che do gia lap 5 node de thu giao dien khong can mach")
     parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Duong dan file SQLite")
+    parser.add_argument("--logs-dir", default=DEFAULT_LOGS_DIR, help="Thu muc goc luu ket qua do (mac dinh wsn_logs)")
     parser.add_argument("--blynk-token", default=None, help="Blynk Auth Token (tuy chon, co the nhap tren web)")
     parser.add_argument("--blynk-server", default="blynk.cloud", help="Blynk Cloud host (mac dinh blynk.cloud)")
     args = parser.parse_args()
@@ -60,6 +61,7 @@ def main() -> None:
         if name != GATEWAY:
             print(f"  Node {name:<5}: {port}")
     print(f"  SQLite DB : {os.path.abspath(args.db)}")
+    print(f"  Ket qua do: {os.path.abspath(args.logs_dir)}")
     print("=" * 64)
 
     app = create_app(
@@ -67,10 +69,12 @@ def main() -> None:
         initial_baud=args.baud,
         initial_simulate=args.simulate,
         db_path=args.db,
+        logs_dir=args.logs_dir,
         initial_blynk_token=args.blynk_token,
         initial_blynk_server=args.blynk_server,
     )
-    uvicorn.run(app, host=args.host, port=args.web_port, log_level="info")
+    uvicorn.run(app, host=args.host, port=args.web_port, log_level="info",
+                timeout_graceful_shutdown=3)  # khong cho trinh duyet dong tab roi moi tat
 
 
 if __name__ == "__main__":

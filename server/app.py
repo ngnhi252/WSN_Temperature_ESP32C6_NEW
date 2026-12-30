@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -17,18 +18,27 @@ from pydantic import BaseModel, Field
 from .blynk import BlynkBridge
 from .database import SUMMARY_CSV_FIELDS, TELEMETRY_CSV_FIELDS, WsnDatabase, rows_to_csv_bytes
 from .ingest import DemoSimulator, list_serial_ports, parse_gateway_line, parse_rtt_line
+from .measure import MeasureError, MeasureManager
 from .ports import GATEWAY, PortError, PortManager
 from .stats import NetworkState
-from .topology import TOPOLOGY_LIST
+from .topology import SENSOR_NODES, TOPOLOGY_LIST
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "data", "wsn_dashboard.db")
+DEFAULT_LOGS_DIR = os.path.join(os.path.dirname(BASE_DIR), "wsn_logs")
 
 
 class PortsRequest(BaseModel):
     ports: Dict[str, Optional[str]]  # {"GW": "COM12", "N": "COM7", ...}; bo trong = khong cam
     baud: int = Field(default=115200, ge=9600, le=2000000)
+
+
+class MeasureStartRequest(BaseModel):
+    test: str = Field(..., pattern=r"^T[1-8]$")
+    scenario: str = Field(default="", max_length=80)
+    distance_m: Optional[float] = Field(default=None, ge=0, le=100000, allow_inf_nan=False)
+    node_ids: List[int] = Field(default_factory=list)  # rong = moi node co du lieu
 
 
 class SimulatorToggleRequest(BaseModel):
@@ -89,6 +99,7 @@ def create_app(
     initial_baud: int = 115200,
     initial_simulate: bool = False,
     db_path: str = DEFAULT_DB_PATH,
+    logs_dir: str = DEFAULT_LOGS_DIR,
     initial_blynk_token: Optional[str] = None,
     initial_blynk_server: str = "blynk.cloud",
 ) -> FastAPI:
@@ -96,6 +107,7 @@ def create_app(
     state = NetworkState()
     ws_mgr = ConnectionManager()
     ingest_lock = threading.RLock()  # moi cong mot luong; xu ly tung dong mot
+    measure = MeasureManager(logs_dir, db, state, ingest_lock)
 
     def on_blynk_status(st: dict) -> None:
         ws_mgr.broadcast_threadsafe({"type": "blynk_status", "data": st})
@@ -112,6 +124,7 @@ def create_app(
         if msg_type == "telemetry":
             row, events = state.apply_telemetry(msg, now)
             db.insert_telemetry(row)
+            measure.on_row("telemetry.csv", row)
             pdr_rows = state.get_pdr_summary()
             latest_ev_msg = events[0]["message"] if events else None
             blynk.queue_snapshot(state.nodes, pdr_rows, latest_event=latest_ev_msg)
@@ -130,6 +143,7 @@ def create_app(
         elif msg_type == "node_status":
             row, evt = state.apply_node_status(msg, now)
             db.insert_node_status(row)
+            measure.on_row("node_status.csv", row)
             pdr_rows = state.get_pdr_summary()
             blynk.queue_snapshot(state.nodes, pdr_rows, latest_event=evt.get("message"))
             if evt.get("level") == "error":
@@ -159,6 +173,7 @@ def create_app(
     def handle_line(name: str, line: str, now: float) -> None:
         """Mot dong tu mot cong (that hoac gia lap). GW: JSON; node: RTT_CSV."""
         with ingest_lock:
+            measure.on_raw(name, line, now)
             if name != GATEWAY:
                 handle_node_line(name, line, now)
                 return
@@ -184,6 +199,7 @@ def create_app(
         snap = state.get_snapshot()
         snap["topology"] = [n.to_dict() for n in TOPOLOGY_LIST]
         snap["ports_status"] = ports.status()
+        snap["measure"] = measure.status()
         snap["simulator"] = simulator.status()
         snap["blynk"] = blynk.status()
         snap["ports"] = list_serial_ports()
@@ -193,11 +209,14 @@ def create_app(
         """Nhip 2 s: cap nhat so dong tung cong; web khong thay nhip thi biet la mat server."""
         while True:
             await asyncio.sleep(2)
-            await ws_mgr.broadcast({"type": "ports_status", "data": ports.status()})
+            await ws_mgr.broadcast(
+                {"type": "ports_status", "data": ports.status(), "measure": measure.status()}
+            )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         ws_mgr.bind_loop(asyncio.get_running_loop())
+        measure.startup()
         blynk.start()
         if initial_ports:
             ports.apply(initial_ports, initial_baud, keep_saved=True)
@@ -211,6 +230,7 @@ def create_app(
             blynk.stop()
             simulator.stop()
             ports.disconnect_all()
+            await asyncio.to_thread(measure.shutdown)
             db.close()
 
     app = FastAPI(title="WSN Temperature Dashboard Server", version="1.0.0", lifespan=lifespan)
@@ -264,6 +284,8 @@ def create_app(
     @app.post("/api/simulator/toggle")
     def api_simulator_toggle(req: SimulatorToggleRequest) -> dict:
         if req.enabled:
+            if measure.current is not None:
+                raise HTTPException(status_code=409, detail="Đang đo: kết thúc phiên trước khi bật giả lập.")
             ports.disconnect_all()  # khong tron du lieu gia voi du lieu that
             sim = simulator.start(req.interval_s)
         else:
@@ -292,8 +314,42 @@ def create_app(
         res = await asyncio.to_thread(blynk.test_connection, req.token, req.server)
         return res
 
+    async def broadcast_snapshot() -> None:
+        await ws_mgr.broadcast({"type": "snapshot", "data": build_snapshot()})
+
+    @app.post("/api/measure/start")
+    async def api_measure_start(req: MeasureStartRequest) -> dict:
+        known = {n.id for n in SENSOR_NODES}
+        if not set(req.node_ids) <= known:
+            raise HTTPException(status_code=400, detail="Có ID node không nằm trong topology")
+        simulated = bool(simulator.status()["enabled"])
+        active = {
+            name: ("GIA LAP" if simulated else r["port"])
+            for name, r in ports.status()["readers"].items()
+            if simulated or r["state"] != "disconnected"
+        }
+        try:
+            st = await asyncio.to_thread(
+                measure.start, req.test, req.scenario, req.distance_m, sorted(set(req.node_ids)), active, simulated
+            )
+        except MeasureError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        await broadcast_snapshot()
+        return {"measure": st}
+
+    @app.post("/api/measure/stop")
+    async def api_measure_stop() -> dict:
+        try:
+            st = await asyncio.to_thread(measure.stop)
+        except MeasureError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        await broadcast_snapshot()
+        return {"measure": st}
+
     @app.post("/api/session/reset")
     async def api_session_reset() -> dict:
+        if measure.current is not None:
+            raise HTTPException(status_code=409, detail="Đang đo: hãy bấm Kết thúc đo trước khi reset.")
         info = state.reset_session()
         snap = build_snapshot()
         await ws_mgr.broadcast({"type": "snapshot", "data": snap})
@@ -305,6 +361,7 @@ def create_app(
         if payload.get("type") not in ("telemetry", "node_status") or payload.get("node_id") is None:
             raise HTTPException(status_code=400, detail="Payload must include 'type' and 'node_id'")
         with ingest_lock:
+            measure.on_raw(GATEWAY, json.dumps(payload, ensure_ascii=False), time.time())
             handle_incoming(payload, time.time())
         return {"ok": True}
 

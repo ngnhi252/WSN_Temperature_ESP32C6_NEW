@@ -1045,6 +1045,47 @@ body.density-compact .chart-canvas-wrap {
   cursor: not-allowed;
 }
 
+.measure-form {
+  display: grid;
+  grid-template-columns: 1.2fr 1.5fr 1fr;
+  gap: 10px;
+}
+
+.measure-nodes {
+  grid-column: 1 / -1;
+}
+
+.node-checks,
+.count-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.measure-live {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  font-size: 0.86rem;
+}
+
+.path-text {
+  font-family: Consolas, monospace;
+  font-size: 0.78rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.count-chip.done,
+.measure-done {
+  color: var(--green);
+  font-weight: 600;
+}
+
 /* Responsive */
 @media (max-width: 1120px) {
   .bench-grid,
