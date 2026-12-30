@@ -20,6 +20,10 @@ extern "C" {
 
 #define WSN_TOPO_MAX_NODES  8
 
+/* Chu ky gui (s) cua moi nut. T1-T5, T8: 5 s. T6: 3 s (OFFLINE sau 14 s). T7: 30 s roi 120 s.
+ * Doi so nay thi build va nap lai TAT CA nut dang dung va gateway. */
+#define WSN_PERIOD_S        5
+
 typedef enum {
     WSN_ROLE_COORDINATOR = 0,
     WSN_ROLE_ROUTER,

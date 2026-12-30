@@ -163,11 +163,11 @@ class DemoSimulator:
     """Generates realistic Gateway JSON packets for all 5 WSN nodes when testing without boards."""
 
     _BASE_TEMPS: Dict[int, float] = {
-        3: 24.5,  # N (18..30)
+        3: 24.5,  # N (18..40)
         1: 26.0,  # N1 (18..30)
-        2: 22.0,  # N2 (18..25)
-        5: 28.6,  # N1.1 (18..30) - thinh thoang vuot 30 C de thu ALARM
-        6: 23.4,  # N2.1 (18..25)
+        2: 30.0,  # N2 (<= 35)
+        5: 24.6,  # N1.1 (18..26) - thinh thoang vuot 26 C de thu ALARM
+        6: 40.0,  # N2.1 (<= 45)
     }
 
     # Moi goi vao GW qua chang cuoi N -> GW, nen src_addr luon la dia chi cua N (0x923C)
